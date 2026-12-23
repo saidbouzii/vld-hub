@@ -2503,6 +2503,8 @@ tr.country-group-row td{border-bottom:1px solid rgba(255,255,255,.08);background
       <option value="eve-3">🌇 -3h avant coucher</option>
       <option value="eve-2">🌇 -2h avant coucher ⭐</option>
       <option value="eve-1">🌇 -1h avant coucher</option>
+      <option value="eve-0.5">🌇 -30 min avant coucher</option>
+      <option value="eve0">🌇 Coucher exact (0)</option>
     </select>
     <span id="ts-sunset" class="ts-sunrise-badge" style="background:rgba(255,100,0,.12);border-color:rgba(255,100,0,.3);color:#ff8c00;">🌇 —</span>
   </div>
@@ -5240,7 +5242,7 @@ wind: avg(d1.hourly?.wind_speed_10m),
       hourlyScores[offset + '_elev'] = Math.round(elev * 10) / 10;
       _hSnap[offset] = hData;
     }
-    const eveningOffsets = [-5, -4, -3, -2, -1];
+    const eveningOffsets = [-5, -4, -3, -2, -1, -0.5, 0];
     for (const offset of eveningOffsets) {
       const hourIdx = day*24 + Math.floor(sunsetHour + offset);
       const tH = d1.hourly?.temperature_2m?.[hourIdx];
@@ -5602,7 +5604,7 @@ function renderMatrix(loading) {
   const days=getDays();
   const tw = document.getElementById('time-window')?.value || '1';
   const twLabels = {'avg':'⭐','0':'Lever','0.5':'+30m','1':'+1h','1.5':'+1h30','2':'+2h','3':'+3h','4':'+4h','5':'+5h'};
-  const eveLabels = {'eve-5':'-5h','eve-4':'-4h','eve-3':'-3h','eve-2':'-2h','eve-1':'-1h'};
+  const eveLabels = {'eve-5':'-5h','eve-4':'-4h','eve-3':'-3h','eve-2':'-2h','eve-1':'-1h','eve-0.5':'-30 min','eve0':'0'};
   let twLbl;
   if (_timePeriod === 'soir') {
     twLbl = (eveLabels[document.getElementById('time-window-eve')?.value] || '-2h') + ' coucher';
@@ -6029,7 +6031,7 @@ function getCreneauBadge() {
   const tw = document.getElementById('time-window')?.value || '1';
   if (_timePeriod === 'soir') {
     const twe = document.getElementById('time-window-eve')?.value || 'eve-2';
-    const eveH = parseInt(twe.replace('eve',''));
+    const eveH = parseFloat(twe.replace('eve',''));
     if (eveH >= -1) return '🌅 Créneau soir';
     return '🌇 Coucher';
   }
@@ -6237,7 +6239,7 @@ function renderDayRow(dayData, date, spot) {
   let effectiveH = h; // météo réellement utilisée pour le score affiché (patché ci-dessous si créneau ≠ défaut)
   if (_timePeriod === 'soir') {
     const twe = document.getElementById('time-window-eve')?.value || 'eve-2';
-    const eveOffset = parseInt(twe.replace('eve',''));
+    const eveOffset = parseFloat(twe.replace('eve',''));
     const sunsetStr = dayData.sunsetStr;
     const sunsetHour = dayData.sunsetHour ?? 20;
     const hourIdx = day * 24 + Math.floor(sunsetHour + eveOffset);
