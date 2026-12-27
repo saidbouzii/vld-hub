@@ -3583,7 +3583,7 @@ async function analyseTerrain(spot,offsets,onStep){
   const fine=[];
   near.forEach(p=>[-180,-90,90,180].forEach(dx=>{const x=p.dist+dx; if(x>250&&x<D-250) fine.push(vldPoint(o,brg,x,p.off));}));
   const all=pts.concat(await vldElevations(fine)).map(p=>({...p,line:line(p.dist),margin:p.elev==null?null:line(p.dist)-p.elev}));
-  const known=all.filter(p=>p.margin!=null).sort((u,v)=>u.margin-v.margin);
+  const known=all.filter(p=>p.margin!=null).map(p=>({...p,ang:vldDeg(Math.atan(p.margin/p.dist))})).sort((u,v)=>u.ang-v.ang); // marge angulaire vue de l'observateur
   const crests=[];
   for(const p of known){ if(crests.every(c=>Math.abs(c.dist-p.dist)>5000)) crests.push(p); if(crests.length===5) break; }
   const axis=all.filter(p=>p.off===0).sort((u,v)=>u.dist-v.dist);
@@ -3603,7 +3603,7 @@ function vldDrawTerrain(spot,r,svg,stat,partial){
   if(Number.isFinite(+az)&&az!=null&&Math.abs(((az-r.brg+540)%360)-180)>0.5) warn.push(`Azimut du spot ${az}° / calculé ${r.brg.toFixed(1)}°`);
   if(spot.dist_km&&Math.abs(spot.dist_km-r.D/1000)>1) warn.push(`Distance du spot ${spot.dist_km} km / calculée ${(r.D/1000).toFixed(1)} km`);
   stat.innerHTML=`<div style="font-family:var(--mono);font-size:11px;line-height:1.7;width:100%;grid-column:1/-1"><strong>${r.status}</strong> · géométrie plate, relief seul${partial?' · axe seul, chargement du couloir…':''}<br>Azimut ${r.brg.toFixed(1)}° · ${r.count} points · ${r.missing} manquant(s) · Terrain Tiles (AWS) ~55 m<br>`
-   +r.crests.map(c=>`km ${(c.dist/1000).toFixed(1)} · ${Math.round(c.elev)} m · marge ${Math.round(c.margin)} m${c.margin>=0&&c.margin<50?' (à vérifier)':''} · ${c.off?(c.off>0?'+':'')+c.off+'°':'axe'} · ${c.lat.toFixed(4)}, ${c.lon.toFixed(4)}`).join('<br>')
+   +r.crests.map(c=>`km ${(c.dist/1000).toFixed(1)} · ${Math.round(c.elev)} m · marge ${c.ang.toFixed(2)}° (${Math.round(c.margin)} m)${c.ang>=0&&c.ang<0.05?' (à vérifier)':''}${c.dist<5000?' · près de l’observateur':r.D-c.dist<5000?' · près de la cible':''} · ${c.off?(c.off>0?'+':'')+c.off+'°':'axe'} · ${c.lat.toFixed(4)}, ${c.lon.toFixed(4)}`).join('<br>')
    +(warn.length?'<br>⚠️ '+warn.join('<br>⚠️ '):'')+'</div>';
 }
 async function vldShowTerrain(spot,prefix){
