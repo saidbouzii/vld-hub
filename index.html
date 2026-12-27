@@ -3536,28 +3536,33 @@ function onProfilSlider(val) {
 }
 
 // ── Terrain à plat : aucune courbure, réfraction, atmosphère ni K ──
-const vldElevCache=new Map();
+// Tuiles d'altitude « Terrarium » (AWS Terrain Tiles) : pas de quota par point
+const VLD_Z=11, vldTiles=new Map();
+function vldTile(x,y){
+  const id=x+'/'+y;
+  if(!vldTiles.has(id)) vldTiles.set(id,(async()=>{
+    const r=await fetch(`https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${VLD_Z}/${id}.png`,{signal:AbortSignal.timeout(20000)});
+    if(!r.ok) throw new Error('HTTP '+r.status);
+    const img=await createImageBitmap(await r.blob(),{colorSpaceConversion:'none',premultiplyAlpha:'none'});
+    const c=document.createElement('canvas'); c.width=c.height=256;
+    const g=c.getContext('2d',{willReadFrequently:true}); g.drawImage(img,0,0);
+    return g.getImageData(0,0,256,256).data;
+  })().catch(e=>{vldTiles.delete(id); console.warn('tuile',id,e.message); return null;}));
+  return vldTiles.get(id);
+}
 async function vldElevations(pts,onStep){
-  const key=p=>p.lat.toFixed(5)+','+p.lon.toFixed(5);
-  const todo=pts.filter(p=>!vldElevCache.has(key(p)));
-  for(let i=0;i<todo.length;i+=100){
-    onStep?.(i,todo.length);
-    let ok_=false, err='';
-    const b=todo.slice(i,i+100);
-    const url='https://api.open-meteo.com/v1/elevation?latitude='+b.map(p=>p.lat.toFixed(5)).join(',')+'&longitude='+b.map(p=>p.lon.toFixed(5)).join(',');
-    for(let t=0;t<3;t++){
-      try{
-        const r=await fetch(url,{signal:AbortSignal.timeout(12000)});
-        if(!r.ok) throw new Error('HTTP '+r.status);
-        const j=await r.json();
-        b.forEach((p,n)=>{const e=j.elevation?.[n]; if(Number.isFinite(e)) vldElevCache.set(key(p),e);});
-        ok_=true; break;
-      }catch(e){ err=e.message; if(t<2) await new Promise(ok=>setTimeout(ok,1500*(t+1))); }
-    }
-    if(!ok_) throw new Error('API relief : '+err+(err.includes('429')?' (quota atteint, réessaie plus tard)':''));
-    await new Promise(ok=>setTimeout(ok,250));
+  const n=2**VLD_Z;
+  const pos=pts.map(p=>{const la=p.lat*Math.PI/180;
+    const x=(p.lon+180)/360*n, y=(1-Math.log(Math.tan(la)+1/Math.cos(la))/Math.PI)/2*n;
+    return {x:Math.floor(x),y:Math.floor(y),px:Math.floor((x%1)*256),py:Math.floor((y%1)*256)};});
+  const ids=[...new Set(pos.map(q=>q.x+'/'+q.y))], data=new Map();
+  for(let i=0;i<ids.length;i+=6){
+    onStep?.(i,ids.length);
+    await Promise.all(ids.slice(i,i+6).map(async id=>data.set(id,await vldTile(...id.split('/').map(Number)))));
   }
-  return pts.map(p=>({...p,elev:vldElevCache.has(key(p))?vldElevCache.get(key(p)):null}));
+  if(ids.length && ![...data.values()].some(Boolean)) throw new Error('Relief : tuiles inaccessibles');
+  return pts.map((p,i)=>{const q=pos[i], d=data.get(q.x+'/'+q.y), o=(q.py*256+q.px)*4;
+    return {...p,elev:d?Math.max(0,d[o]*256+d[o+1]+d[o+2]/256-32768):null};});
 }
 const vldRad=d=>d*Math.PI/180, vldDeg=r=>r*180/Math.PI, VLD_RT=6371008.8;
 function vldDist(a,b){const h=Math.sin(vldRad(b.lat-a.lat)/2)**2+Math.cos(vldRad(a.lat))*Math.cos(vldRad(b.lat))*Math.sin(vldRad(b.lon-a.lon)/2)**2;return 2*VLD_RT*Math.asin(Math.sqrt(h));}
@@ -3597,7 +3602,7 @@ function vldDrawTerrain(spot,r,svg,stat,partial){
   const az=spot.azimuth??spot.az, warn=[];
   if(Number.isFinite(+az)&&az!=null&&Math.abs(((az-r.brg+540)%360)-180)>0.5) warn.push(`Azimut du spot ${az}° / calculé ${r.brg.toFixed(1)}°`);
   if(spot.dist_km&&Math.abs(spot.dist_km-r.D/1000)>1) warn.push(`Distance du spot ${spot.dist_km} km / calculée ${(r.D/1000).toFixed(1)} km`);
-  stat.innerHTML=`<div style="font-family:var(--mono);font-size:11px;line-height:1.7;width:100%;grid-column:1/-1"><strong>${r.status}</strong> · géométrie plate, relief seul${partial?' · axe seul, chargement du couloir…':''}<br>Azimut ${r.brg.toFixed(1)}° · ${r.count} points · ${r.missing} manquant(s) · Open-Meteo ~90 m<br>`
+  stat.innerHTML=`<div style="font-family:var(--mono);font-size:11px;line-height:1.7;width:100%;grid-column:1/-1"><strong>${r.status}</strong> · géométrie plate, relief seul${partial?' · axe seul, chargement du couloir…':''}<br>Azimut ${r.brg.toFixed(1)}° · ${r.count} points · ${r.missing} manquant(s) · Terrain Tiles (AWS) ~55 m<br>`
    +r.crests.map(c=>`km ${(c.dist/1000).toFixed(1)} · ${Math.round(c.elev)} m · marge ${Math.round(c.margin)} m${c.margin>=0&&c.margin<50?' (à vérifier)':''} · ${c.off?(c.off>0?'+':'')+c.off+'°':'axe'} · ${c.lat.toFixed(4)}, ${c.lon.toFixed(4)}`).join('<br>')
    +(warn.length?'<br>⚠️ '+warn.join('<br>⚠️ '):'')+'</div>';
 }
@@ -3606,7 +3611,7 @@ async function vldShowTerrain(spot,prefix){
   const tag=JSON.stringify([spot.obs,spot.tgt]); svg.dataset.tag=tag;
   try{
     for(const offs of [[0],[0,-0.5,-0.25,0.25,0.5]]){
-      const r=await analyseTerrain(spot,offs,(i,n)=>{ if(offs.length===1) svg.textContent=`Chargement du relief… ${i}/${n} points`; });
+      const r=await analyseTerrain(spot,offs,(i,n)=>{ if(offs.length===1) svg.textContent=`Chargement du relief… ${i}/${n} tuiles`; });
       if(svg.dataset.tag!==tag) return;
       vldDrawTerrain(spot,r,svg,stat,offs.length===1);
     }
