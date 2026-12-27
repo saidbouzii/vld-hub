@@ -3535,131 +3535,83 @@ function onProfilSlider(val) {
   if (_profilPoints && _profilSpot) renderProfilInlineSVG(_profilSpot, _profilPoints, _profilK);
 }
 
-async function fetchAndRenderProfilInline(spot, k) {
-  const svgDiv = document.getElementById('profil-svg');
-  try {
-    const N = 50;
-    const pts = interpolatePoints(spot.obs.lat, spot.obs.lon, spot.tgt.lat, spot.tgt.lon, N);
-    const lats = pts.map(p => p.lat.toFixed(6)).join(',');
-    const lons = pts.map(p => p.lon.toFixed(6)).join(',');
-    const url = `https://api.open-meteo.com/v1/elevation?latitude=${lats}&longitude=${lons}`;
-    const resp = await fetch(url, {signal: AbortSignal.timeout(12000)});
-    if (!resp.ok) throw new Error('HTTP ' + resp.status);
-    const data = await resp.json();
-    if (!data.elevation?.length) throw new Error('no_data');
-    const distM = spot.dist_km * 1000;
-    _profilPoints = pts.map((p, i) => ({ dist: p.f * distM, elev: data.elevation[i] }));
-    renderProfilInlineSVG(spot, _profilPoints, _profilK);
-  } catch(err) {
-    svgDiv.innerHTML = `<div style="padding:2.5rem;text-align:center;color:var(--text3);font-family:var(--mono);font-size:11px;">❌ Profil indisponible (${err.message})</div>`;
+// ── Terrain à plat : aucune courbure, réfraction, atmosphère ni K ──
+const vldElevCache=new Map();
+async function vldElevations(pts){
+  const key=p=>p.lat.toFixed(5)+','+p.lon.toFixed(5);
+  const todo=pts.filter(p=>!vldElevCache.has(key(p)));
+  for(let i=0;i<todo.length;i+=100){
+    const b=todo.slice(i,i+100);
+    const url='https://api.open-meteo.com/v1/elevation?latitude='+b.map(p=>p.lat.toFixed(5)).join(',')+'&longitude='+b.map(p=>p.lon.toFixed(5)).join(',');
+    for(let t=0;t<3;t++){
+      try{
+        const r=await fetch(url,{signal:AbortSignal.timeout(12000)});
+        if(!r.ok) throw new Error('HTTP '+r.status);
+        const j=await r.json();
+        b.forEach((p,n)=>{const e=j.elevation?.[n]; if(Number.isFinite(e)) vldElevCache.set(key(p),e);});
+        break;
+      }catch(e){ await new Promise(ok=>setTimeout(ok,1500*(t+1))); }
+    }
+    await new Promise(ok=>setTimeout(ok,250));
   }
+  return pts.map(p=>({...p,elev:vldElevCache.has(key(p))?vldElevCache.get(key(p)):null}));
 }
-
-function renderProfilInlineSVG(spot, points, k) {
-  // Réutilise exactement renderMapProfileSVG mais dans les divs inline
-  const svgDiv = document.getElementById('profil-svg');
-  const statDiv = document.getElementById('profil-stats');
-  const obsAlt = spot.obs.alt || 0;
-  const tgtAlt = spot.tgt.alt || 0;
-  const totalDist = spot.dist_km * 1000;
-  const R = 6371000;
-  const Rp = R / (1 - k);
-
-  const losElev = d => obsAlt + (tgtAlt - obsAlt) * (d / totalDist);
-  const losRefr = d => losElev(d) + (d * (totalDist - d)) / (2 * Rp);
-
-  const elevations = points.map(p => p.elev);
-  const allY = [...elevations, obsAlt, tgtAlt, ...points.map(p => losRefr(p.dist))];
-  const minElev = Math.min(...allY) - 80;
-  const maxElev = Math.max(...allY) + 180;
-
-  const W = 860, H = 290, PAD = {t:28, r:22, b:44, l:58};
-  const iW = W - PAD.l - PAD.r, iH = H - PAD.t - PAD.b;
-  const sx = d => PAD.l + (d / totalDist) * iW;
-  const sy = e => PAD.t + iH - ((e - minElev) / (maxElev - minElev)) * iH;
-
-  const obstacles = points.filter((p, i) => i > 0 && i < points.length - 1 && p.elev > losRefr(p.dist));
-  const maxObs = obstacles.length ? obstacles.reduce((a, b) => (a.elev - losRefr(a.dist)) > (b.elev - losRefr(b.dist)) ? a : b) : null;
-
-  const terrainPts = points.map(p => `${sx(p.dist).toFixed(1)},${sy(p.elev).toFixed(1)}`).join(' ');
-  const terrainPoly = `${sx(0)},${sy(minElev)} ${terrainPts} ${sx(totalDist)},${sy(minElev)}`;
-  const losGeoLine = `${sx(0)},${sy(obsAlt)} ${sx(totalDist)},${sy(tgtAlt)}`;
-  const losRefrPts = points.map(p => `${sx(p.dist).toFixed(1)},${sy(losRefr(p.dist)).toFixed(1)}`).join(' ');
-
-  const topLine = points.map(p => `${sx(p.dist).toFixed(1)},${sy(losRefr(p.dist)).toFixed(1)}`).join(' ');
-  const botLine = points.map(p => `${sx(p.dist).toFixed(1)},${sy(Math.max(p.elev, minElev)).toFixed(1)}`).reverse().join(' ');
-  const clearZone = `<polygon points="${topLine} ${botLine}" fill="rgba(56,189,248,0.06)" stroke="none"/>`;
-
-  let obsZones = '';
-  obstacles.forEach(p => {
-    const x = sx(p.dist), top = sy(p.elev), bot = sy(losRefr(p.dist));
-    obsZones += `<line x1="${x}" y1="${top}" x2="${x}" y2="${bot}" stroke="#ef4444" stroke-width="2" opacity="0.75"/>`;
-  });
-
-  const elevRange = maxElev - minElev;
-  const elevStep = elevRange > 4000 ? 1000 : elevRange > 1500 ? 500 : elevRange > 600 ? 200 : 100;
-  let elevLabels = '';
-  for (let e = Math.ceil(minElev / elevStep) * elevStep; e <= maxElev; e += elevStep) {
-    const y = sy(e).toFixed(1);
-    elevLabels += `<text x="${PAD.l - 6}" y="${y}" fill="#3a5570" font-size="9" text-anchor="end" dominant-baseline="middle" font-family="monospace">${e}m</text>`;
-    elevLabels += `<line x1="${PAD.l}" y1="${y}" x2="${W - PAD.r}" y2="${y}" stroke="#111f2e" stroke-width="0.7"/>`;
-  }
-  const distLabels = [0, 0.25, 0.5, 0.75, 1].map(f => {
-    const d = f * totalDist, km = (d / 1000).toFixed(0);
-    return `<text x="${sx(d).toFixed(1)}" y="${H - 10}" fill="#3a5570" font-size="9" text-anchor="middle" font-family="monospace">${km}km</text>`;
-  }).join('');
-
-  const mA = `<circle cx="${sx(0)}" cy="${sy(obsAlt)}" r="5" fill="#38bdf8"/><text x="${sx(0) + 9}" y="${sy(obsAlt) - 7}" fill="#38bdf8" font-size="9" font-family="monospace">A ${obsAlt}m</text>`;
-  const mB = `<circle cx="${sx(totalDist)}" cy="${sy(tgtAlt)}" r="5" fill="#38bdf8"/><text x="${sx(totalDist) - 9}" y="${sy(tgtAlt) - 7}" fill="#38bdf8" font-size="9" font-family="monospace" text-anchor="end">B ${tgtAlt}m</text>`;
-
-  const lift_m = Math.round((totalDist * totalDist) / (2 * R) - (totalDist * totalDist) / (2 * Rp));
-  const liftX = sx(totalDist * 0.5), liftY = sy(losRefr(totalDist * 0.5));
-  const liftLabel = `<text x="${liftX}" y="${liftY - 10}" fill="#38bdf8" font-size="9" font-family="monospace" text-anchor="middle">+${lift_m}m lift κ=${k.toFixed(3)}</text>`;
-
-  const Lx = PAD.l, Ly = PAD.t + 4;
-  const legend = `
-    <rect x="${Lx}" y="${Ly - 3}" width="12" height="5" fill="#22c55e" opacity="0.5"/>
-    <text x="${Lx + 15}" y="${Ly + 2}" fill="#22c55e" font-size="8" font-family="monospace">Terrain</text>
-    <line x1="${Lx + 62}" y1="${Ly}" x2="${Lx + 74}" y2="${Ly}" stroke="rgba(255,255,255,0.25)" stroke-width="1" stroke-dasharray="3,2"/>
-    <text x="${Lx + 77}" y="${Ly + 2}" fill="#6688aa" font-size="8" font-family="monospace">LOS géom.</text>
-    <line x1="${Lx + 133}" y1="${Ly}" x2="${Lx + 145}" y2="${Ly}" stroke="#38bdf8" stroke-width="1.5"/>
-    <text x="${Lx + 148}" y="${Ly + 2}" fill="#38bdf8" font-size="8" font-family="monospace">LOS réfractée κ=${k.toFixed(3)}</text>
-    ${obstacles.length ? `<line x1="${Lx + 230}" y1="${Ly - 3}" x2="${Lx + 230}" y2="${Ly + 4}" stroke="#ef4444" stroke-width="2.5" opacity="0.8"/>
-    <text x="${Lx + 235}" y="${Ly + 2}" fill="#f87171" font-size="8" font-family="monospace">Obstacle</text>` : ''}
-  `;
-
-  svgDiv.innerHTML = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">
-    <rect width="${W}" height="${H}" fill="#020609"/>
-    ${elevLabels}${distLabels}
-    ${clearZone}
-    <polygon points="${terrainPoly}" fill="rgba(34,197,94,0.12)" stroke="none"/>
-    <polyline points="${terrainPts}" fill="none" stroke="#22c55e" stroke-width="1.8"/>
-    ${obsZones}
-    <polyline points="${losGeoLine}" fill="none" stroke="rgba(255,255,255,0.2)" stroke-width="1" stroke-dasharray="5,3"/>
-    <polyline points="${losRefrPts}" fill="none" stroke="#38bdf8" stroke-width="2"/>
-    ${liftLabel}${mA}${mB}${legend}
-  </svg>`;
-
-  const d_H = Math.sqrt((Rp + obsAlt) ** 2 - Rp ** 2);
-  let verdictColor, verdictText;
-  if (d_H >= totalDist) {
-    verdictText = obstacles.length === 0 ? `✅ Visible` : `⚠️ Terrain obstacle`;
-    verdictColor = obstacles.length === 0 ? '#22c55e' : '#f59e0b';
-  } else {
-    const inner = totalDist - d_H;
-    const hh = Math.sqrt(inner * inner + Rp * Rp) - Rp;
-    const visible = Math.max(0, tgtAlt - hh);
-    verdictText = visible > 0 ? `✅ ${Math.round(visible)}m visible` : `❌ Caché · ${Math.round(hh - tgtAlt)}m sous horizon`;
-    verdictColor = visible > 0 ? '#22c55e' : '#f87171';
-    if (obstacles.length > 0) { verdictText += ' + terrain'; verdictColor = '#f87171'; }
-  }
-  const maxExcess = maxObs ? Math.round(maxObs.elev - losRefr(maxObs.dist)) : 0;
-  statDiv.innerHTML = `
-    <div class="mp-stat"><div class="mp-stat-label">VERDICT</div><div class="mp-stat-val" style="color:${verdictColor};font-size:12px">${verdictText}</div></div>
-    <div class="mp-stat"><div class="mp-stat-label">LIFT RÉFRACTION</div><div class="mp-stat-val" style="color:var(--cyan)">+${lift_m} m</div></div>
-    <div class="mp-stat"><div class="mp-stat-label">MAX OBSTACLE / LOS</div><div class="mp-stat-val" style="color:${maxObs ? '#f87171' : 'var(--green)'}">${maxObs ? '+' + maxExcess + 'm à ' + (maxObs.dist/1000).toFixed(0) + 'km' : '—'}</div></div>
-    <div class="mp-stat"><div class="mp-stat-label">SOURCE TERRAIN</div><div class="mp-stat-val" style="color:var(--text2);font-size:10px">Open-Meteo · ${points.length} pts</div></div>`;
+const vldRad=d=>d*Math.PI/180, vldDeg=r=>r*180/Math.PI, VLD_RT=6371008.8;
+function vldDist(a,b){const h=Math.sin(vldRad(b.lat-a.lat)/2)**2+Math.cos(vldRad(a.lat))*Math.cos(vldRad(b.lat))*Math.sin(vldRad(b.lon-a.lon)/2)**2;return 2*VLD_RT*Math.asin(Math.sqrt(h));}
+function vldBearing(a,b){const p=vldRad(a.lat),q=vldRad(b.lat),l=vldRad(b.lon-a.lon);return (vldDeg(Math.atan2(Math.sin(l)*Math.cos(q),Math.cos(p)*Math.sin(q)-Math.sin(p)*Math.cos(q)*Math.cos(l)))+360)%360;}
+function vldPoint(o,brg,x,off){
+  const p=vldRad(o.lat),d=x/VLD_RT,t=vldRad(brg+off);
+  const q=Math.asin(Math.sin(p)*Math.cos(d)+Math.cos(p)*Math.sin(d)*Math.cos(t));
+  const l=vldRad(o.lon)+Math.atan2(Math.sin(t)*Math.sin(d)*Math.cos(p),Math.cos(d)-Math.sin(p)*Math.sin(q));
+  return {lat:vldDeg(q),lon:vldDeg(l),dist:x,off};
 }
+async function analyseTerrain(spot,offsets){
+  const o=spot.obs,t=spot.tgt,D=vldDist(o,t),brg=vldBearing(o,t),a=o.alt||0,b=t.alt||0;
+  const line=x=>a+(b-a)*x/D;
+  let pts=[];
+  for(const off of offsets){const step=off?500:250; for(let x=step;x<D-250;x+=step) pts.push(vldPoint(o,brg,x,off));}
+  pts=await vldElevations(pts);
+  const near=pts.filter(p=>p.elev!=null&&line(p.dist)-p.elev<100).sort((u,v)=>(line(u.dist)-u.elev)-(line(v.dist)-v.elev)).slice(0,100);
+  const fine=[];
+  near.forEach(p=>[-180,-90,90,180].forEach(dx=>{const x=p.dist+dx; if(x>250&&x<D-250) fine.push(vldPoint(o,brg,x,p.off));}));
+  const all=pts.concat(await vldElevations(fine)).map(p=>({...p,line:line(p.dist),margin:p.elev==null?null:line(p.dist)-p.elev}));
+  const known=all.filter(p=>p.margin!=null).sort((u,v)=>u.margin-v.margin);
+  const crests=[];
+  for(const p of known){ if(crests.every(c=>Math.abs(c.dist-p.dist)>5000)) crests.push(p); if(crests.length===5) break; }
+  const axis=all.filter(p=>p.off===0).sort((u,v)=>u.dist-v.dist);
+  const missing=all.length-known.length;
+  const status=crests[0]?.margin<0?'Relief au-dessus de la ligne':missing||!known.length?'Données incomplètes':'Relief sous la ligne';
+  return {D,brg,a,b,axis,crests,missing,status,count:all.length};
+}
+function vldDrawTerrain(spot,r,svg,stat,partial){
+  const W=860,H=290,el=r.axis.filter(p=>p.elev!=null);
+  const lo=Math.min(r.a,r.b,...el.map(p=>p.elev))-80, hi=Math.max(r.a,r.b,...el.map(p=>p.elev))+180;
+  const x=d=>40+d/r.D*(W-60), y=e=>H-30-(e-lo)/(hi-lo)*(H-50);
+  const terr=[{dist:0,elev:r.a},...el,{dist:r.D,elev:r.b}].map(p=>x(p.dist).toFixed(1)+','+y(p.elev).toFixed(1)).join(' ');
+  svg.innerHTML=`<svg viewBox="0 0 ${W} ${H}" width="100%"><polygon points="${x(0)},${H-30} ${terr} ${x(r.D)},${H-30}" fill="#1e3a5f"/><line x1="${x(0)}" y1="${y(r.a)}" x2="${x(r.D)}" y2="${y(r.b)}" stroke="#38bdf8" stroke-width="2"/>`
+   +r.crests.filter(c=>c.margin<0).map(c=>`<circle cx="${x(c.dist)}" cy="${y(c.elev)}" r="4" fill="#ef4444"/>`).join('')
+   +`<text x="40" y="${H-8}" fill="#7b93ad" font-size="11">0 km</text><text x="${W-20}" y="${H-8}" fill="#7b93ad" font-size="11" text-anchor="end">${Math.round(r.D/1000)} km</text></svg>`;
+  const az=spot.azimuth??spot.az, warn=[];
+  if(Number.isFinite(+az)&&az!=null&&Math.abs(((az-r.brg+540)%360)-180)>0.5) warn.push(`Azimut du spot ${az}° / calculé ${r.brg.toFixed(1)}°`);
+  if(spot.dist_km&&Math.abs(spot.dist_km-r.D/1000)>1) warn.push(`Distance du spot ${spot.dist_km} km / calculée ${(r.D/1000).toFixed(1)} km`);
+  stat.innerHTML=`<div style="font-family:var(--mono);font-size:11px;line-height:1.7;width:100%"><strong>${r.status}</strong> · géométrie plate, relief seul${partial?' · axe seul, chargement du couloir…':''}<br>Azimut ${r.brg.toFixed(1)}° · ${r.count} points · ${r.missing} manquant(s) · Open-Meteo ~90 m<br>`
+   +r.crests.map(c=>`km ${(c.dist/1000).toFixed(1)} · ${Math.round(c.elev)} m · marge ${Math.round(c.margin)} m${c.margin>=0&&c.margin<50?' (à vérifier)':''} · ${c.off?(c.off>0?'+':'')+c.off+'°':'axe'} · ${c.lat.toFixed(4)}, ${c.lon.toFixed(4)}`).join('<br>')
+   +(warn.length?'<br>⚠️ '+warn.join('<br>⚠️ '):'')+'</div>';
+}
+async function vldShowTerrain(spot,prefix){
+  const svg=document.getElementById(prefix+'-svg'), stat=document.getElementById(prefix+'-stats');
+  const tag=JSON.stringify([spot.obs,spot.tgt]); svg.dataset.tag=tag;
+  try{
+    for(const offs of [[0],[0,-0.5,-0.25,0.25,0.5]]){
+      const r=await analyseTerrain(spot,offs);
+      if(svg.dataset.tag!==tag) return;
+      vldDrawTerrain(spot,r,svg,stat,offs.length===1);
+    }
+  }catch(e){ svg.innerHTML='❌ Profil terrain indisponible'; console.warn(e); }
+}
+async function fetchAndRenderProfilInline(spot){ return vldShowTerrain(spot,'profil'); }
+
+function renderProfilInlineSVG(spot){ vldShowTerrain(spot,'profil'); }
 
 function updateChecklistProgress() {
   const all = document.querySelectorAll('#card-checklist .cl-check-item input[type=checkbox]');
@@ -4738,6 +4690,19 @@ function scoreDay(spot, h) {
  * @param {Object} [turbulenceOverride] - { windShear, dTdh } du jour (idem)
  * @returns {Object} même forme que scoreDay() : { score, rawScore, items, hasElim, regimes }
  */
+function vldKAtHour(hp, i, obsAlt, h){
+  const pts=[1000,925,850,700,600,500,400,300].map(P=>{
+    const alt=hp?.['geopotential_height_'+P+'hPa']?.[i], T=hp?.['temperature_'+P+'hPa']?.[i], RH=hp?.['relative_humidity_'+P+'hPa']?.[i];
+    if(alt==null||T==null||RH==null) return null;
+    const TK=T+273.15, e=RH/100*6.112*Math.exp(17.67*T/(T+243.5));
+    return {alt, N:77.6*P/TK+3.73e5*e/(TK*TK), P};
+  }).filter(Boolean);
+  if(pts.length<4) return {k:h.k_bislin, levels:h._refractionLevels, source:h.k_source};
+  const n=pts.length, sx=pts.reduce((a,p)=>a+p.alt,0), sy=pts.reduce((a,p)=>a+p.N,0);
+  const sxy=pts.reduce((a,p)=>a+p.alt*p.N,0), sxx=pts.reduce((a,p)=>a+p.alt*p.alt,0);
+  const k=-6371000*((n*sxy-sx*sy)/(n*sxx-sx*sx))*1e-6;
+  return {k:Math.max(-0.05,Math.min(0.45,k)), levels:pts, source:'era5-heure'};
+}
 function getV2FinalScore(spot, h, k, refractionLevelsOverride, turbulenceOverride) {
   const v1 = scoreDay(spot, h);
   try {
@@ -5204,7 +5169,9 @@ wind: avg(d1.hourly?.wind_speed_10m),
         _day: h._day, _obsDate: obsDate.toISOString(),
         _dataProvenanceWorst: h._dataProvenanceWorst, _dataAgeMin: h._dataAgeMin,
       };
-      hourlyScores['abs_' + absH] = getV2FinalScore(spot, hDataAbs, h.k_bislin, h._refractionLevels, {windShear:h.wind_shear, dTdh:h.dTdh}).score;
+      const kc_ = vldKAtHour(d4?.hourly, hourIdx, spot.obs.alt||0, h);
+      Object.assign(hDataAbs, {k_bislin:kc_.k, _refractionLevels:kc_.levels, k_source:kc_.source});
+      hourlyScores['abs_' + absH] = getV2FinalScore(spot, hDataAbs, kc_.k, kc_.levels, {windShear:h.wind_shear, dTdh:h.dTdh}).score;
       hourlyScores['abs_' + absH + '_elev'] = Math.round(solarElevation(spot.obs.lat, spot.obs.lon, obsDate) * 10) / 10;
       _hSnap['abs_' + absH] = hDataAbs;
     }
@@ -5236,7 +5203,9 @@ wind: avg(d1.hourly?.wind_speed_10m),
         _day: h._day, _obsDate: obsDate.toISOString(),
         _dataProvenanceWorst: h._dataProvenanceWorst, _dataAgeMin: h._dataAgeMin,
       };
-      const rawScore = getV2FinalScore(spot, hData, h.k_bislin, h._refractionLevels, {windShear:h.wind_shear, dTdh:h.dTdh}).score;
+      const kc_ = vldKAtHour(d4?.hourly, hourIdx, spot.obs.alt||0, h);
+      Object.assign(hData, {k_bislin:kc_.k, _refractionLevels:kc_.levels, k_source:kc_.source});
+      const rawScore = getV2FinalScore(spot, hData, kc_.k, kc_.levels, {windShear:h.wind_shear, dTdh:h.dTdh}).score;
       const elev = solarElevation(spot.obs.lat, spot.obs.lon, obsDate);
       hourlyScores[offset] = rawScore;
       hourlyScores[offset + '_elev'] = Math.round(elev * 10) / 10;
@@ -5268,7 +5237,9 @@ wind: avg(d1.hourly?.wind_speed_10m),
         _day: h._day, _obsDate: obsDate.toISOString(),
         _dataProvenanceWorst: h._dataProvenanceWorst, _dataAgeMin: h._dataAgeMin,
       };
-      const rawScore = getV2FinalScore(spot, hData, h.k_bislin, h._refractionLevels, {windShear:h.wind_shear, dTdh:h.dTdh}).score;
+      const kc_ = vldKAtHour(d4?.hourly, hourIdx, spot.obs.alt||0, h);
+      Object.assign(hData, {k_bislin:kc_.k, _refractionLevels:kc_.levels, k_source:kc_.source});
+      const rawScore = getV2FinalScore(spot, hData, kc_.k, kc_.levels, {windShear:h.wind_shear, dTdh:h.dTdh}).score;
       const elev = solarElevation(spot.obs.lat, spot.obs.lon, obsDate);
       hourlyScores['eve' + offset] = rawScore;
       hourlyScores['eve' + offset + '_elev'] = Math.round(elev * 10) / 10;
@@ -8884,6 +8855,13 @@ function computeSolarGeometrySubscoreV2(h, sigma, sigmaSource) {
  * réelles (§30 : calibration seulement après stabilisation). Versionné ici
  * pour que toute future recalibration soit traçable dans un seul endroit.
  */
+// Mode du sous-score réfraction (poids 0.15 dans la synthèse).
+// 'mirage_inferieur_only' : note = (1 - mirageRisk) × 100 → seul le mirage inférieur pénalise ;
+//                           K ≥ 0.10 (standard ou supérieur) = 100 %, le mirage supérieur n'ajoute rien.
+// 'legacy_k'              : note = fracRefraction × 100 (ancien calcul linéaire sur K) → retour arrière.
+// Le K, le régime de mirage, le profil segmenté et la courbure restent affichés à part (informatif).
+const VLD_REFRACTION_SCORE_MODE = 'mirage_inferieur_only';
+
 const VLD_SYNTHESIS_WEIGHTS_V1 = Object.freeze({
   version: "synthesis-weights-2026-08-heuristic-v3-solar",
   // §22 révisé : la géométrie de courbure (Bislin/globe) reste volontairement EXCLUE
@@ -9080,7 +9058,7 @@ function computeWeightedSynthesisV2(subscores, regimeRes, elimRes) {
   // calibration terrain, mais n'entre plus dans le calcul tant qu'il n'a pas
   // été vérifié sur plusieurs sorties réelles. Poids restants renormalisés
   // automatiquement (cf. weightSum ci-dessous) sur atmosphere/cloud/refraction/solar.
-  const keys = ['atmosphere', 'cloud', 'refraction', 'solar'];
+  const keys = ['atmosphere', 'cloud', 'solar']; // réfraction : malus séparé, jamais de bonus
 
   const available = keys.filter(k => subscores[k] != null && isFinite(subscores[k]));
   if (available.length === 0) {
@@ -9284,7 +9262,10 @@ function wrapLegacyResult(spot, h, k, refractionLevelsOverride, turbulenceOverri
   v2.geometry.refractionLiftM = geoRes.refractiveLiftM;
   v2.geometry.modelType = geoRes.modelType;
 
-  if (ipr) {
+  if (VLD_REFRACTION_SCORE_MODE === 'mirage_inferieur_only' && v2.refraction.mirageRisk != null) {
+    v2.score.refraction = (1 - v2.refraction.mirageRisk) * 100;
+  } else if (ipr) {
+    // legacy_k, ou repli si mirageRisk indisponible (K absent)
     v2.score.refraction = ipr.fracRefraction * 100;
   }
   v2.score.atmosphere = atmSub.scorePct; // sous-score V2.0-B, comparatif uniquement
@@ -9368,7 +9349,7 @@ function wrapLegacyResult(spot, h, k, refractionLevelsOverride, turbulenceOverri
 
   // Décision (05/09) : score affiché = synthèse V2 si calculable, repli V1 sinon.
   v2.score.final = (synthesisRes.scorePct != null && Number.isFinite(synthesisRes.scorePct))
-    ? synthesisRes.scorePct
+    ? Math.max(0, synthesisRes.scorePct - Math.round(8 * (v2.refraction.mirageRisk || 0)))
     : v1.score;
 
   v2.confidence.value = confidenceRes.value;
@@ -9713,177 +9694,9 @@ function onMapProfileSlider(val) {
   if (_mapProfilePoints) renderMapProfileSVG(_mapProfileSpot, _mapProfilePoints, _mapProfileK);
 }
 
-async function fetchAndRenderMapProfile(spot, k) {
-  const svgDiv = document.getElementById('map-profile-svg');
-  try {
-    const N = 50;
-    const pts = interpolatePoints(spot.obs.lat, spot.obs.lon, spot.tgt.lat, spot.tgt.lon, N);
-    const lats = pts.map(p => p.lat.toFixed(6)).join(',');
-    const lons = pts.map(p => p.lon.toFixed(6)).join(',');
-    const url = `https://api.open-meteo.com/v1/elevation?latitude=${lats}&longitude=${lons}`;
-    const resp = await fetch(url, {signal: AbortSignal.timeout(12000)});
-    if (!resp.ok) throw new Error('HTTP ' + resp.status);
-    const data = await resp.json();
-    if (!data.elevation || !data.elevation.length) throw new Error('no_data');
-    const distM = spot.dist_km * 1000;
-    _mapProfilePoints = pts.map((p, i) => ({ dist: p.f * distM, elev: data.elevation[i] }));
-    renderMapProfileSVG(spot, _mapProfilePoints, _mapProfileK);
-  } catch(err) {
-    svgDiv.innerHTML = `<div style="padding:2.5rem;text-align:center;color:var(--text3);font-family:var(--mono);font-size:11px">❌ Profil terrain indisponible (${err.message})</div>`;
-  }
-}
+async function fetchAndRenderMapProfile(spot){ return vldShowTerrain(spot,'map-profile'); }
 
-function renderMapProfileSVG(spot, points, k) {
-  const svgDiv = document.getElementById('map-profile-svg');
-  const statDiv = document.getElementById('map-profile-stats');
-  const obsAlt = spot.obs.alt || 0;
-  const tgtAlt = spot.tgt.alt || 0;
-  const totalDist = spot.dist_km * 1000;
-  const R = 6371000;
-  const Rp = R / (1 - k);
-
-  // LOS géométrique (droite entre A et B)
-  const losElev = d => obsAlt + (tgtAlt - obsAlt) * (d / totalDist);
-  // LOS avec réfraction : lift parabolique
-  const losRefr = d => losElev(d) + (d * (totalDist - d)) / (2 * Rp);
-
-  const elevations = points.map(p => p.elev);
-  const allY = [...elevations, obsAlt, tgtAlt, ...points.map(p => losRefr(p.dist))];
-  const minElev = Math.min(...allY) - 80;
-  const maxElev = Math.max(...allY) + 180;
-
-  const W = 860, H = 290, PAD = {t:28, r:22, b:44, l:58};
-  const iW = W - PAD.l - PAD.r, iH = H - PAD.t - PAD.b;
-  const sx = d => PAD.l + (d / totalDist) * iW;
-  const sy = e => PAD.t + iH - ((e - minElev) / (maxElev - minElev)) * iH;
-
-  // Obstacles (terrain > LOS réfractée)
-  const obstacles = points.filter((p, i) => i > 0 && i < points.length - 1 && p.elev > losRefr(p.dist));
-  const maxObs = obstacles.length ? obstacles.reduce((a, b) =>
-    (a.elev - losRefr(a.dist)) > (b.elev - losRefr(b.dist)) ? a : b) : null;
-
-  // Terrain polygon
-  const terrainPts = points.map(p => `${sx(p.dist).toFixed(1)},${sy(p.elev).toFixed(1)}`).join(' ');
-  const terrainPoly = `${sx(0)},${sy(minElev)} ${terrainPts} ${sx(totalDist)},${sy(minElev)}`;
-
-  // LOS lignes
-  const losGeoLine = `${sx(0)},${sy(obsAlt)} ${sx(totalDist)},${sy(tgtAlt)}`;
-  const losRefrPts = points.map(p => `${sx(p.dist).toFixed(1)},${sy(losRefr(p.dist)).toFixed(1)}`).join(' ');
-
-  // Zone visible (entre LOS réfractée et terrain quand terrain < LOS)
-  const clearPts = points.filter(p => p.elev < losRefr(p.dist));
-  let clearZone = '';
-  if (clearPts.length > 1) {
-    // Highlight visible corridor subtly
-    const topLine = points.map(p => `${sx(p.dist).toFixed(1)},${sy(losRefr(p.dist)).toFixed(1)}`).join(' ');
-    const botLine = points.map(p => `${sx(p.dist).toFixed(1)},${sy(Math.max(p.elev, minElev)).toFixed(1)}`).reverse().join(' ');
-    clearZone = `<polygon points="${topLine} ${botLine}" fill="rgba(56,189,248,0.06)" stroke="none"/>`;
-  }
-
-  // Obstacle zones
-  let obsZones = '';
-  obstacles.forEach(p => {
-    const x = sx(p.dist), top = sy(p.elev), bot = sy(losRefr(p.dist));
-    obsZones += `<line x1="${x}" y1="${top}" x2="${x}" y2="${bot}" stroke="#ef4444" stroke-width="2" opacity="0.75"/>`;
-  });
-
-  // Grid
-  const elevRange = maxElev - minElev;
-  const elevStep = elevRange > 4000 ? 1000 : elevRange > 1500 ? 500 : elevRange > 600 ? 200 : 100;
-  let elevLabels = '';
-  for (let e = Math.ceil(minElev / elevStep) * elevStep; e <= maxElev; e += elevStep) {
-    const y = sy(e).toFixed(1);
-    elevLabels += `<text x="${PAD.l - 6}" y="${y}" fill="#3a5570" font-size="9" text-anchor="end" dominant-baseline="middle" font-family="monospace">${e}m</text>`;
-    elevLabels += `<line x1="${PAD.l}" y1="${y}" x2="${W - PAD.r}" y2="${y}" stroke="#111f2e" stroke-width="0.7"/>`;
-  }
-  const distLabels = [0, 0.25, 0.5, 0.75, 1].map(f => {
-    const d = f * totalDist, km = (d / 1000).toFixed(0);
-    return `<text x="${sx(d).toFixed(1)}" y="${H - 10}" fill="#3a5570" font-size="9" text-anchor="middle" font-family="monospace">${km}km</text>`;
-  }).join('');
-
-  // Markers
-  const mA = `<circle cx="${sx(0)}" cy="${sy(obsAlt)}" r="5" fill="#38bdf8"/><text x="${sx(0) + 9}" y="${sy(obsAlt) - 7}" fill="#38bdf8" font-size="9" font-family="monospace">A ${obsAlt}m</text>`;
-  const mB = `<circle cx="${sx(totalDist)}" cy="${sy(tgtAlt)}" r="5" fill="#38bdf8"/><text x="${sx(totalDist) - 9}" y="${sy(tgtAlt) - 7}" fill="#38bdf8" font-size="9" font-family="monospace" text-anchor="end">B ${tgtAlt}m</text>`;
-
-  // Lift annotation
-  const lift_m = Math.round((totalDist * totalDist) / (2 * R) - (totalDist * totalDist) / (2 * Rp));
-  const liftX = sx(totalDist * 0.5), liftY = sy(losRefr(totalDist * 0.5));
-  const liftLabel = `<text x="${liftX}" y="${liftY - 10}" fill="#38bdf8" font-size="9" font-family="monospace" text-anchor="middle">+${lift_m}m lift κ=${k.toFixed(3)}</text>`;
-
-  // Horizon check
-  const d_H = Math.sqrt((Rp + obsAlt) ** 2 - Rp ** 2);
-  let verdictColor, verdictText;
-  if (d_H >= totalDist) {
-    const visibleM = Math.max(0, tgtAlt - (Math.sqrt((totalDist - d_H < 0 ? 0 : (totalDist - d_H) ** 2 + Rp ** 2) - Rp)));
-    verdictText = obstacles.length === 0 ? `✅ Visible · +${Math.round(visibleM)}m` : `⚠️ Terrain obstacle`;
-    verdictColor = obstacles.length === 0 ? '#22c55e' : '#f59e0b';
-  } else {
-    const inner = totalDist - d_H;
-    const hh = Math.sqrt(inner * inner + Rp * Rp) - Rp;
-    const visible = Math.max(0, tgtAlt - hh);
-    if (visible > 0) {
-      verdictText = `✅ ${Math.round(visible)}m visible`;
-      verdictColor = '#22c55e';
-    } else {
-      verdictText = `❌ Caché · ${Math.round(hh - tgtAlt)}m sous horizon`;
-      verdictColor = '#f87171';
-    }
-    if (obstacles.length > 0) { verdictText += ` + terrain`; verdictColor = '#f87171'; }
-  }
-
-  // Legend
-  const Lx = PAD.l, Ly = PAD.t + 4;
-  const legend = `
-    <rect x="${Lx}" y="${Ly - 3}" width="12" height="5" fill="#22c55e" opacity="0.5"/>
-    <text x="${Lx + 15}" y="${Ly + 2}" fill="#22c55e" font-size="8" font-family="monospace">Terrain</text>
-    <line x1="${Lx + 62}" y1="${Ly}" x2="${Lx + 74}" y2="${Ly}" stroke="rgba(255,255,255,0.25)" stroke-width="1" stroke-dasharray="3,2"/>
-    <text x="${Lx + 77}" y="${Ly + 2}" fill="#6688aa" font-size="8" font-family="monospace">LOS géom.</text>
-    <line x1="${Lx + 133}" y1="${Ly}" x2="${Lx + 145}" y2="${Ly}" stroke="#38bdf8" stroke-width="1.5"/>
-    <text x="${Lx + 148}" y="${Ly + 2}" fill="#38bdf8" font-size="8" font-family="monospace">LOS réfractée κ=${k.toFixed(3)}</text>
-    ${obstacles.length ? `<line x1="${Lx + 230}" y1="${Ly - 3}" x2="${Lx + 230}" y2="${Ly + 4}" stroke="#ef4444" stroke-width="2.5" opacity="0.8"/>
-    <text x="${Lx + 235}" y="${Ly + 2}" fill="#f87171" font-size="8" font-family="monospace">Obstacle</text>` : ''}
-    <rect x="${Lx + (obstacles.length ? 275 : 230)}" y="${Ly - 3}" width="12" height="5" fill="rgba(56,189,248,0.15)"/>
-    <text x="${Lx + (obstacles.length ? 290 : 245)}" y="${Ly + 2}" fill="#38bdf8" font-size="8" font-family="monospace">Couloir</text>
-  `;
-
-  const svg = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">
-    <rect width="${W}" height="${H}" fill="#020609"/>
-    ${elevLabels}${distLabels}
-    ${clearZone}
-    <polygon points="${terrainPoly}" fill="rgba(34,197,94,0.12)" stroke="none"/>
-    <polyline points="${terrainPts}" fill="none" stroke="#22c55e" stroke-width="1.8"/>
-    ${obsZones}
-    <polyline points="${losGeoLine}" fill="none" stroke="rgba(255,255,255,0.2)" stroke-width="1" stroke-dasharray="5,3"/>
-    <polyline points="${losRefrPts}" fill="none" stroke="#38bdf8" stroke-width="2"/>
-    ${liftLabel}
-    ${mA}${mB}
-    ${legend}
-  </svg>`;
-
-  svgDiv.innerHTML = svg;
-
-  // Stats
-  const maxExcess = maxObs ? Math.round(maxObs.elev - losRefr(maxObs.dist)) : 0;
-  statDiv.innerHTML = `
-    <div class="mp-stat">
-      <div class="mp-stat-label">VERDICT</div>
-      <div class="mp-stat-val" style="color:${verdictColor};font-size:12px">${verdictText}</div>
-    </div>
-    <div class="mp-stat">
-      <div class="mp-stat-label">LIFT RÉFRACTION</div>
-      <div class="mp-stat-val" style="color:var(--cyan)">+${lift_m} m</div>
-    </div>
-    <div class="mp-stat">
-      <div class="mp-stat-label">MAX OBSTACLE / LOS</div>
-      <div class="mp-stat-val" style="color:${maxObs ? '#f87171' : 'var(--green)'}">
-        ${maxObs ? '+' + maxExcess + 'm à ' + (maxObs.dist / 1000).toFixed(0) + 'km' : '—'}
-      </div>
-    </div>
-    <div class="mp-stat">
-      <div class="mp-stat-label">SOURCE TERRAIN</div>
-      <div class="mp-stat-val" style="color:var(--text2);font-size:10px">Open-Meteo · ${points.length} pts</div>
-    </div>`;
-}
+function renderMapProfileSVG(spot){ vldShowTerrain(spot,'map-profile'); }
 
 
 // Interpoler N points entre obs et cible sur la grande-cercle
@@ -9896,137 +9709,7 @@ function interpolatePoints(lat1, lon1, lat2, lon2, n) {
   return pts;
 }
 
-async function fetchAndRenderTerrain(spot) {
-  const svgDiv  = document.getElementById('terrain-overlay-svg');
-  const statDiv = document.getElementById('terrain-overlay-stats');
-  try {
-    const N = 50;
-    const obsAlt = spot.obs.alt || 0;
-    const tgtAlt = spot.tgt.alt || 0;
-    const distM  = spot.dist_km * 1000;
-
-    // Générer les points intermédiaires
-    const pts = interpolatePoints(spot.obs.lat, spot.obs.lon, spot.tgt.lat, spot.tgt.lon, N);
-    const lats = pts.map(p => p.lat.toFixed(6)).join(',');
-    const lons = pts.map(p => p.lon.toFixed(6)).join(',');
-
-    // Open-Meteo elevation API — CORS OK, gratuit, sans clé
-    const url = `https://api.open-meteo.com/v1/elevation?latitude=${lats}&longitude=${lons}`;
-    const resp = await fetch(url, {signal: AbortSignal.timeout(12000)});
-    if (!resp.ok) throw new Error('HTTP ' + resp.status);
-    const data = await resp.json();
-    if (!data.elevation || !data.elevation.length) throw new Error('no_data');
-
-    const elevations = data.elevation;
-    const points = pts.map((p, i) => ({
-      dist: p.f * distM,
-      elev: elevations[i],
-    }));
-
-    const totalDist = distM;
-    // Utilise K ERA5 du jour si disponible
-    const fc0 = (window.forecasts || {})[spot.id]?.[0]?.raw;
-    const k = (fc0?.k_bislin != null) ? fc0.k_bislin : 0.17;
-    const R = 6371000;
-    const losElev = d => obsAlt + (tgtAlt - obsAlt) * (d / totalDist);
-    const losRefr = d => losElev(d) + (d * (totalDist - d)) / (2 * R / (1 - k));
-
-    const obstacles = points.filter((p,i) => i>0 && i<points.length-1 && p.elev > losRefr(p.dist));
-    const maxObs = obstacles.length ? obstacles.reduce((a,b) =>
-      (a.elev - losRefr(a.dist)) > (b.elev - losRefr(b.dist)) ? a : b) : null;
-
-    const minElev = Math.min(...elevations, obsAlt, tgtAlt) - 50;
-    const maxElev = Math.max(...elevations, obsAlt, tgtAlt) + 150;
-
-    const W=800, H=260, PAD={t:24,r:20,b:40,l:55};
-    const iW = W-PAD.l-PAD.r, iH = H-PAD.t-PAD.b;
-    const sx = d => PAD.l + (d/totalDist)*iW;
-    const sy = e => PAD.t + iH - ((e-minElev)/(maxElev-minElev))*iH;
-
-    const terrainPts = points.map(p => `${sx(p.dist).toFixed(1)},${sy(p.elev).toFixed(1)}`).join(' ');
-    const terrainPoly = `${sx(0)},${sy(minElev)} ${terrainPts} ${sx(totalDist)},${sy(minElev)}`;
-    const losLine = `${sx(0)},${sy(obsAlt)} ${sx(totalDist)},${sy(tgtAlt)}`;
-    const refrPts = points.map(p => `${sx(p.dist).toFixed(1)},${sy(losRefr(p.dist)).toFixed(1)}`).join(' ');
-
-    let obsZones = '';
-    obstacles.forEach(p => {
-      const x=sx(p.dist); const top=sy(p.elev); const bot=sy(losRefr(p.dist));
-      obsZones += `<line x1="${x}" y1="${top}" x2="${x}" y2="${bot}" stroke="#ef4444" stroke-width="2.5" opacity="0.8"/>`;
-    });
-
-    const distLabels = [0,0.25,0.5,0.75,1].map(f => {
-      const d=f*totalDist, km=(d/1000).toFixed(0);
-      return `<text x="${sx(d).toFixed(1)}" y="${H-8}" fill="#4a6a80" font-size="9" text-anchor="middle" font-family="monospace">${km}km</text>`;
-    }).join('');
-
-    const elevRange = maxElev-minElev;
-    const elevStep = elevRange>3000?1000:elevRange>1000?500:elevRange>400?200:100;
-    let elevLabels='';
-    for(let e=Math.ceil(minElev/elevStep)*elevStep; e<=maxElev; e+=elevStep){
-      const y=sy(e).toFixed(1);
-      elevLabels+=`<text x="${PAD.l-6}" y="${y}" fill="#4a6a80" font-size="9" text-anchor="end" dominant-baseline="middle" font-family="monospace">${e}m</text>`;
-      elevLabels+=`<line x1="${PAD.l}" y1="${y}" x2="${W-PAD.r}" y2="${y}" stroke="#1a3050" stroke-width="0.5"/>`;
-    }
-
-    const mA=`<circle cx="${sx(0)}" cy="${sy(obsAlt)}" r="5" fill="#38bdf8"/><text x="${sx(0)+8}" y="${sy(obsAlt)-7}" fill="#38bdf8" font-size="9" font-family="monospace">A ${obsAlt}m</text>`;
-    const mB=`<circle cx="${sx(totalDist)}" cy="${sy(tgtAlt)}" r="5" fill="#38bdf8"/><text x="${sx(totalDist)-8}" y="${sy(tgtAlt)-7}" fill="#38bdf8" font-size="9" font-family="monospace" text-anchor="end">B ${tgtAlt}m</text>`;
-
-    const Lx=PAD.l; const Ly=PAD.t+2;
-    const legend=`
-      <rect x="${Lx}" y="${Ly-2}" width="10" height="4" fill="#22c55e" opacity="0.7"/>
-      <text x="${Lx+13}" y="${Ly+2}" fill="#22c55e" font-size="8" font-family="monospace">Terrain</text>
-      <line x1="${Lx+55}" y1="${Ly}" x2="${Lx+65}" y2="${Ly}" stroke="rgba(255,255,255,0.3)" stroke-width="1" stroke-dasharray="3,2"/>
-      <text x="${Lx+68}" y="${Ly+2}" fill="#8899aa" font-size="8" font-family="monospace">LOS géom.</text>
-      <line x1="${Lx+120}" y1="${Ly}" x2="${Lx+130}" y2="${Ly}" stroke="#38bdf8" stroke-width="1.5" stroke-dasharray="3,2"/>
-      <text x="${Lx+133}" y="${Ly+2}" fill="#38bdf8" font-size="8" font-family="monospace">LOS κ=0.17</text>
-      ${obstacles.length?`<line x1="${Lx+185}" y1="${Ly-2}" x2="${Lx+185}" y2="${Ly+4}" stroke="#ef4444" stroke-width="2.5" opacity="0.8"/><text x="${Lx+190}" y="${Ly+2}" fill="#f87171" font-size="8" font-family="monospace">Obstacle</text>`:''}`;
-
-    const svg=`<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">
-      <rect width="${W}" height="${H}" fill="#020609"/>
-      ${elevLabels}${distLabels}
-      <polygon points="${terrainPoly}" fill="rgba(34,197,94,0.15)" stroke="none"/>
-      <polyline points="${terrainPts}" fill="none" stroke="#22c55e" stroke-width="1.8"/>
-      ${obsZones}
-      <polyline points="${losLine}" fill="none" stroke="rgba(255,255,255,0.25)" stroke-width="1" stroke-dasharray="5,3"/>
-      <polyline points="${refrPts}" fill="none" stroke="#38bdf8" stroke-width="1.5" stroke-dasharray="4,2"/>
-      ${mA}${mB}
-      ${legend}
-    </svg>`;
-
-    svgDiv.innerHTML = svg;
-
-    const verdict = obstacles.length===0
-      ? `<span style="color:var(--green)">✅ Couloir dégagé</span>`
-      : `<span style="color:#f87171">⚠️ ${obstacles.length} obstacle(s)</span>`;
-    const maxExcess = maxObs ? Math.round(maxObs.elev - losRefr(maxObs.dist)) : 0;
-
-    statDiv.innerHTML=`
-      <div class="terrain-stat-box">
-        <div class="terrain-stat-label">VERDICT TERRAIN</div>
-        <div class="terrain-stat-val" style="font-size:13px">${verdict}</div>
-      </div>
-      <div class="terrain-stat-box">
-        <div class="terrain-stat-label">DISTANCE</div>
-        <div class="terrain-stat-val" style="color:var(--cyan)">${(totalDist/1000).toFixed(1)} km</div>
-      </div>
-      <div class="terrain-stat-box">
-        <div class="terrain-stat-label">MAX OBSTACLE / LOS</div>
-        <div class="terrain-stat-val" style="color:${maxObs?'#f87171':'var(--green)'}">
-          ${maxObs?'+'+maxExcess+' m à '+(maxObs.dist/1000).toFixed(0)+'km':'—'}
-        </div>
-      </div>
-      <div class="terrain-stat-box">
-        <div class="terrain-stat-label">SOURCE</div>
-        <div class="terrain-stat-val" style="color:var(--text2);font-size:10px">Open-Meteo · ${points.length} pts</div>
-      </div>`;
-
-  } catch(err) {
-    svgDiv.innerHTML=`<div style="padding:2rem;text-align:center;color:var(--text3);font-family:var(--mono);font-size:11px">
-      ❌ Impossible de charger le profil terrain (${err.message})
-    </div>`;
-    statDiv.innerHTML='';
-  }
-}
+async function fetchAndRenderTerrain(spot){ return vldShowTerrain(spot,'terrain-overlay'); }
 
 // ═══════════════════════════════════════════════════
 // U5 — CARTE LEAFLET LIGNES DE VISÉE
