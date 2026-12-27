@@ -3537,10 +3537,12 @@ function onProfilSlider(val) {
 
 // ── Terrain à plat : aucune courbure, réfraction, atmosphère ni K ──
 const vldElevCache=new Map();
-async function vldElevations(pts){
+async function vldElevations(pts,onStep){
   const key=p=>p.lat.toFixed(5)+','+p.lon.toFixed(5);
   const todo=pts.filter(p=>!vldElevCache.has(key(p)));
   for(let i=0;i<todo.length;i+=100){
+    onStep?.(i,todo.length);
+    let ok_=false, err='';
     const b=todo.slice(i,i+100);
     const url='https://api.open-meteo.com/v1/elevation?latitude='+b.map(p=>p.lat.toFixed(5)).join(',')+'&longitude='+b.map(p=>p.lon.toFixed(5)).join(',');
     for(let t=0;t<3;t++){
@@ -3549,9 +3551,10 @@ async function vldElevations(pts){
         if(!r.ok) throw new Error('HTTP '+r.status);
         const j=await r.json();
         b.forEach((p,n)=>{const e=j.elevation?.[n]; if(Number.isFinite(e)) vldElevCache.set(key(p),e);});
-        break;
-      }catch(e){ await new Promise(ok=>setTimeout(ok,1500*(t+1))); }
+        ok_=true; break;
+      }catch(e){ err=e.message; if(t<2) await new Promise(ok=>setTimeout(ok,1500*(t+1))); }
     }
+    if(!ok_) throw new Error('API relief : '+err+(err.includes('429')?' (quota atteint, réessaie plus tard)':''));
     await new Promise(ok=>setTimeout(ok,250));
   }
   return pts.map(p=>({...p,elev:vldElevCache.has(key(p))?vldElevCache.get(key(p)):null}));
@@ -3565,12 +3568,12 @@ function vldPoint(o,brg,x,off){
   const l=vldRad(o.lon)+Math.atan2(Math.sin(t)*Math.sin(d)*Math.cos(p),Math.cos(d)-Math.sin(p)*Math.sin(q));
   return {lat:vldDeg(q),lon:vldDeg(l),dist:x,off};
 }
-async function analyseTerrain(spot,offsets){
+async function analyseTerrain(spot,offsets,onStep){
   const o=spot.obs,t=spot.tgt,D=vldDist(o,t),brg=vldBearing(o,t),a=o.alt||0,b=t.alt||0;
   const line=x=>a+(b-a)*x/D;
   let pts=[];
   for(const off of offsets){const step=off?500:250; for(let x=step;x<D-250;x+=step) pts.push(vldPoint(o,brg,x,off));}
-  pts=await vldElevations(pts);
+  pts=await vldElevations(pts,onStep);
   const near=pts.filter(p=>p.elev!=null&&line(p.dist)-p.elev<100).sort((u,v)=>(line(u.dist)-u.elev)-(line(v.dist)-v.elev)).slice(0,100);
   const fine=[];
   near.forEach(p=>[-180,-90,90,180].forEach(dx=>{const x=p.dist+dx; if(x>250&&x<D-250) fine.push(vldPoint(o,brg,x,p.off));}));
@@ -3603,11 +3606,11 @@ async function vldShowTerrain(spot,prefix){
   const tag=JSON.stringify([spot.obs,spot.tgt]); svg.dataset.tag=tag;
   try{
     for(const offs of [[0],[0,-0.5,-0.25,0.25,0.5]]){
-      const r=await analyseTerrain(spot,offs);
+      const r=await analyseTerrain(spot,offs,(i,n)=>{ if(offs.length===1) svg.textContent=`Chargement du relief… ${i}/${n} points`; });
       if(svg.dataset.tag!==tag) return;
       vldDrawTerrain(spot,r,svg,stat,offs.length===1);
     }
-  }catch(e){ svg.innerHTML='❌ Profil terrain indisponible'; console.warn(e); }
+  }catch(e){ (svg.querySelector('svg')?stat:svg).insertAdjacentText(svg.querySelector('svg')?'afterbegin':'beforeend',' ❌ '+e.message); console.warn(e); }
 }
 async function fetchAndRenderProfilInline(spot){ return vldShowTerrain(spot,'profil'); }
 
@@ -6557,6 +6560,7 @@ if(typeof IntersectionObserver!=='undefined' && typeof document!=='undefined'){
   }));
   const scan=()=>document.querySelectorAll('.vld-terr:not([data-seen])').forEach(el=>{el.dataset.seen=1;io.observe(el);});
   new MutationObserver(scan).observe(document.documentElement,{childList:true,subtree:true});
+  scan();
 }
 function renderNewCurveBlock(spot, k_default) {
   const k = (k_default !== undefined && k_default !== null) ? k_default : 0.17;
