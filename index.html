@@ -2156,7 +2156,8 @@ tr.country-group-row td{border-bottom:1px solid rgba(255,255,255,.08);background
 <div id="hamburger-menu">
   <button class="tab-btn" onclick="switchTab('previsions');toggleHamburger(true)">📡 PRÉVISIONS SPOT</button>
   <button class="tab-btn" onclick="switchTab('creator');toggleHamburger(true)">🛠️ CRÉATEUR DE SPOT</button>
-  <button class="tab-btn" onclick="switchTab('alertes');toggleHamburger(true)">📨 ALERTES</button>
+  <button class="tab-btn" onclick="switchTab('solar');toggleHamburger(true)">☀️ SOLAR VLD</button>
+<button class="tab-btn" onclick="switchTab('alertes');toggleHamburger(true)">📨 ALERTES</button>
   <button class="tab-btn" onclick="switchTab('communaute');toggleHamburger(true)">👥 COMMUNAUTÉ</button>
 </div>
 
@@ -2165,7 +2166,8 @@ tr.country-group-row td{border-bottom:1px solid rgba(255,255,255,.08);background
   <button class="tab-btn active" onclick="switchTab('accueil')" id="tab-btn-accueil">🏔️ ACCUEIL</button>
   <button class="tab-btn" onclick="switchTab('previsions')" id="tab-btn-previsions">📡 PRÉVISIONS SPOT</button>
   <button class="tab-btn" onclick="switchTab('creator')" id="tab-btn-creator">🛠️ CRÉATEUR DE SPOT</button>
-  <button class="tab-btn" onclick="switchTab('alertes')" id="tab-btn-alertes">📨 ALERTES</button>
+  <button class="tab-btn" onclick="switchTab('solar')" id="tab-btn-solar">☀️ SOLAR VLD</button>
+<button class="tab-btn" onclick="switchTab('alertes')" id="tab-btn-alertes">📨 ALERTES</button>
   <button class="tab-btn" onclick="switchTab('communaute')" id="tab-btn-communaute">👥 COMMUNAUTÉ</button>
 </div>
 
@@ -2700,6 +2702,14 @@ tr.country-group-row td{border-bottom:1px solid rgba(255,255,255,.08);background
 <!-- ══════════════════════════════════════
      ONGLET CARTE
 ══════════════════════════════════════ -->
+<div class="tab-content" id="tab-solar"><div style="max-width:760px;margin:0 auto;padding:1rem;color:#e2e8f0">
+<h2>☀️ Solar VLD</h2>
+<select id="solar-spot" onchange="solarView(window.solarMode)" style="width:100%;padding:10px"></select>
+<label style="display:block;margin:8px 0">K (modèle globe) <input id="solar-k" type="number" step="0.01" value="0.13" onchange="solarView(window.solarMode)" style="width:90px"></label>
+<div style="display:flex;gap:8px"><button data-solar="hunt" onclick="solarView('hunt')" style="flex:1;padding:10px;background:#0b1624;color:#e2e8f0;border:1px solid #1e3a5f;border-radius:10px">🎯 Target Hunt</button><button data-solar="cal" onclick="solarView('cal')" style="flex:1;padding:10px;background:#0b1624;color:#e2e8f0;border:1px solid #1e3a5f;border-radius:10px">📅 Calendrier</button><button data-solar="map" onclick="solarView('map')" style="flex:1;padding:10px;background:#0b1624;color:#e2e8f0;border:1px solid #1e3a5f;border-radius:10px">🗺 Carte</button></div>
+<div id="solar-mapbox" style="display:none"><div id="solar-map" style="height:320px;margin-top:10px;border-radius:12px"></div>
+<input id="solar-day" type="range" min="1" max="365" value="363" oninput="solarView('map')" style="width:100%"></div>
+<div id="solar-out"></div></div></div>
 <div class="tab-content" id="tab-carte">
   <div id="vld-map"></div>
   <div class="map-legend" id="map-legend"></div>
@@ -9584,6 +9594,92 @@ function renderCurveBlock(spot, k_default){
 // ═══════════════════════════════════════════════════
 // CRÉATEUR DE SPOT - Gestion onglets
 // ═══════════════════════════════════════════════════
+// ═══ SOLAR VLD V1 : calcul local, séparé du score VLD ═══
+function computeSunPosition(lat, lon, date){
+  const r=Math.PI/180, n=date.getTime()/86400000-10957.5;
+  const g=(357.528+0.9856003*n)*r, l=(280.460+0.9856474*n+1.915*Math.sin(g)+0.020*Math.sin(2*g))*r, e=(23.439-4e-7*n)*r;
+  const ra=Math.atan2(Math.cos(e)*Math.sin(l),Math.cos(l)), dec=Math.asin(Math.sin(e)*Math.sin(l));
+  const H=(280.46061837+360.98564736629*n+lon)*r-ra, p=lat*r;
+  const alt=Math.asin(Math.sin(p)*Math.sin(dec)+Math.cos(p)*Math.cos(dec)*Math.cos(H))/r;
+  const az=(Math.atan2(Math.sin(H),Math.cos(H)*Math.sin(p)-Math.tan(dec)*Math.cos(p))/r+540)%360;
+  const h=Math.max(alt,-2), refr=1.02/Math.tan((h+10.3/(h+5.11))*r)/60;
+  return {az, alt, app:alt+refr};
+}
+function solarTarget(spot, model, k){
+  const o=spot.obs, t=spot.tgt, D=vldDist(o,t);
+  let h=vldDeg(Math.atan(((t.alt||0)-(o.alt||0))/D));
+  if(model==='globe') h-=vldDeg(D*(1-k)/(2*VLD_RT));
+  return {az:vldBearing(o,t), h};
+}
+// Instant où le Soleil apparent atteint la hauteur h (matin ou soir)
+function solarAt(spot, day, h, morning){
+  const noon=Date.UTC(day.getFullYear(),day.getMonth(),day.getDate(),12)-spot.obs.lon*240000;
+  let a=morning?noon-43200000:noon, b=a+43200000;
+  for(let i=0;i<26;i++){ const m=(a+b)/2, up=computeSunPosition(spot.obs.lat,spot.obs.lon,new Date(m)).app>h; if(up===morning) b=m; else a=m; }
+  const time=new Date(a); return {time, ...computeSunPosition(spot.obs.lat,spot.obs.lon,time)};
+}
+const solarDelta=(a,b)=>((a-b+540)%360)-180;
+const solarGrade=d=>{const x=Math.abs(d); return x<=0.25?['🟢','Excellent']:x<=1?['🟢','Très bon']:x<=3?['🟡','Bon']:['⚫','Hors axe'];};
+const solarTZ=s=>s.obs.lat<38?'Africa/Tunis':'Europe/Paris';
+const solarHM=(s,d)=>d.toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit',timeZone:solarTZ(s)});
+const solarDM=d=>d.toLocaleDateString('fr-FR',{day:'numeric',month:'short',year:'numeric'});
+
+function solarHunt(spot, model, k){
+  const tg=solarTarget(spot,model,k), morning=tg.az<180, windows=[]; let cur=null, closest=null;
+  const d=new Date(); d.setHours(12,0,0,0);
+  for(let i=0;i<366;i++, d.setDate(d.getDate()+1)){
+    const s=solarAt(spot,d,tg.h,morning), dz=solarDelta(s.az,tg.az), row={day:new Date(d),s,dz};
+    if(!closest||Math.abs(dz)<Math.abs(closest.dz)) closest=row;
+    if(Math.abs(dz)<=3){ if(!cur){cur={from:row.day,best:row}; windows.push(cur);} cur.to=row.day; if(Math.abs(dz)<Math.abs(cur.best.dz)) cur.best=row; }
+    else cur=null;
+  }
+  return {tg,morning,windows,closest};
+}
+let solarMap=null, solarLayer=null;
+function solarSpot(){ return SPOTS[+document.getElementById('solar-spot').value]||SPOTS[0]; }
+function initSolar(){
+  const sel=document.getElementById('solar-spot'), keep=sel.value;
+  sel.innerHTML=SPOTS.map((s,i)=>`<option value="${i}">${escHtml(s.name)} → ${escHtml(s.target)}</option>`).join('');
+  if(keep) sel.value=keep; solarView(window.solarMode||'hunt');
+}
+function solarView(mode){
+  window.solarMode=mode;
+  const s=solarSpot(), out=document.getElementById('solar-out'), mapBox=document.getElementById('solar-mapbox');
+  if(!s){ out.innerHTML='<p>Aucun spot chargé. Crée ou synchronise un spot, puis rouvre cet onglet.</p>'; return; }
+  const k=+document.getElementById('solar-k').value||0.13;
+  document.querySelectorAll('[data-solar]').forEach(b=>b.style.borderColor=b.dataset.solar===mode?'#fbbf24':'#1e3a5f');
+  mapBox.style.display=mode==='map'?'block':'none';
+  const flat=solarTarget(s,'flat',k), globe=solarTarget(s,'globe',k);
+  const head=`<p>Azimut cible <b>${flat.az.toFixed(2)}°</b> · hauteur à plat ${flat.h.toFixed(2)}° · modèle globe (K ${k}) ${globe.h.toFixed(2)}°<br><small>Heure ${solarTZ(s)} · relief et météo non pris en compte</small></p>`;
+  if(mode==='hunt'){
+    out.innerHTML=head+[['flat','Géométrie plate'],['globe','Modèle globe avec K']].map(([m,title])=>{
+      const r=solarHunt(s,m,k);
+      const line=(row)=>`${r.morning?'🌅 Lever':'🌇 Coucher'} ${solarHM(s,row.s.time)} · Soleil ${row.s.az.toFixed(2)}° · écart ${row.dz.toFixed(2)}°`;
+      return `<h4 style="margin:14px 0 6px;color:#fbbf24">${title}</h4>`+(r.windows.length?r.windows.map(w=>`<div style="border:1px solid #1e3a5f;border-radius:10px;padding:10px;margin-bottom:8px">${solarGrade(w.best.dz).join(' ')} · <b>${solarDM(w.best.day)}</b><br>${line(w.best)}<br><small>Fenêtre ≤ 3° : ${solarDM(w.from)} → ${solarDM(w.to)}</small></div>`).join('')
+        :`<p>Aucun alignement à 3° près sur 12 mois. Le plus proche : ${solarDM(r.closest.day)}, ${line(r.closest)}.</p>`);
+    }).join('');
+  } else if(mode==='cal'){
+    const mi=document.getElementById('solar-month'); if(!mi) { out.innerHTML=head+`<input type="month" id="solar-month" value="${new Date().toISOString().slice(0,7)}" onchange="solarView('cal')"><div id="solar-cal" style="overflow-x:auto"></div>`; }
+    const [y,m]=document.getElementById('solar-month').value.split('-').map(Number), rows=[];
+    for(let j=1;j<=new Date(y,m,0).getDate();j++){
+      const d=new Date(y,m-1,j,12), a=solarAt(s,d,-0.27,true), b=solarAt(s,d,-0.27,false), dz=solarDelta(flat.az<180?a.az:b.az,flat.az);
+      rows.push(`<tr><td>${j}</td><td>${solarHM(s,a.time)}</td><td>${a.az.toFixed(1)}°</td><td>${solarHM(s,b.time)}</td><td>${b.az.toFixed(1)}°</td><td>${solarGrade(dz)[0]} ${dz.toFixed(1)}°</td></tr>`);
+    }
+    document.getElementById('solar-cal').innerHTML='<table style="width:100%;text-align:center;font-size:12px"><tr><th>Jour</th><th>Lever</th><th>Az.</th><th>Coucher</th><th>Az.</th><th>Écart</th></tr>'+rows.join('')+'</table>';
+  } else {
+    const n=+document.getElementById('solar-day').value, d=new Date(new Date().getFullYear(),0,n,12);
+    const morning=flat.az<180, p=solarAt(s,d,flat.h,morning);
+    out.innerHTML=head+`<p><b>${solarDM(d)}</b> · ${solarHM(s,p.time)} · Soleil ${p.az.toFixed(2)}° · écart ${solarDelta(p.az,flat.az).toFixed(2)}° (géométrie plate)</p>`;
+    if(typeof L==='undefined') return;
+    if(!solarMap){ solarMap=L.map('solar-map'); L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'© OpenStreetMap'}).addTo(solarMap); solarLayer=L.layerGroup().addTo(solarMap); }
+    solarMap.invalidateSize(); solarLayer.clearLayers();
+    const o=[s.obs.lat,s.obs.lon], D=vldDist(s.obs,s.tgt), q=vldPoint(s.obs,p.az,D,0);
+    L.polyline([o,[s.tgt.lat,s.tgt.lon]],{color:'#38bdf8'}).addTo(solarLayer);
+    L.polyline([o,[q.lat,q.lon]],{color:'#fbbf24',dashArray:'8 6'}).addTo(solarLayer);
+    L.marker([q.lat,q.lon],{icon:L.divIcon({html:'<span style="font-size:24px">☀️</span>',className:'',iconSize:[24,24]})}).addTo(solarLayer);
+    solarMap.fitBounds([o,[s.tgt.lat,s.tgt.lon]],{padding:[30,30]});
+  }
+}
 function switchTab(tabId) {
   document.querySelectorAll('.tab-content').forEach(el => el.classList.remove('active'));
   document.querySelectorAll('.tab-btn').forEach(el => el.classList.remove('active'));
@@ -9593,6 +9689,7 @@ function switchTab(tabId) {
   if (tabId === 'carte') { initVLDMap(); initOutilsTab(); }
   if (tabId === 'previsions') initRadarOnce();
   if (tabId === 'communaute') initCommunauteTab();
+  if (tabId === 'solar') initSolar();
 
   // Sur Accueil : masquer tab-nav, montrer hamburger
   // Sur les autres : montrer tab-nav, cacher hamburger
