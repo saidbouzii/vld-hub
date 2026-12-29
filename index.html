@@ -3591,19 +3591,21 @@ async function analyseTerrain(spot,offsets,onStep){
   const status=crests[0]?.margin<0?'Relief au-dessus de la ligne':missing||!known.length?'Données incomplètes':'Relief sous la ligne';
   return {D,brg,a,b,axis,crests,missing,status,count:all.length};
 }
+const vldCrest=r=>c=>`km ${(c.dist/1000).toFixed(1)} · ${Math.round(c.elev)} m · marge ${c.ang.toFixed(2)}° (${Math.round(c.margin)} m)${c.ang>=0&&c.ang<0.05?' (à vérifier)':''}${c.dist<5000?' · près de l’observateur':r.D-c.dist<5000?' · près de la cible':''} · ${c.off?(c.off>0?'+':'')+c.off+'°':'axe'} · ${c.lat.toFixed(4)}, ${c.lon.toFixed(4)}`;
 function vldDrawTerrain(spot,r,svg,stat,partial){
-  const W=860,H=290,el=r.axis.filter(p=>p.elev!=null);
+  const W=860,H=380,el=r.axis.filter(p=>p.elev!=null);
   const lo=Math.min(r.a,r.b,...el.map(p=>p.elev))-80, hi=Math.max(r.a,r.b,...el.map(p=>p.elev))+180;
   const x=d=>40+d/r.D*(W-60), y=e=>H-30-(e-lo)/(hi-lo)*(H-50);
   const terr=[{dist:0,elev:r.a},...el,{dist:r.D,elev:r.b}].map(p=>x(p.dist).toFixed(1)+','+y(p.elev).toFixed(1)).join(' ');
   svg.innerHTML=`<svg viewBox="0 0 ${W} ${H}" width="100%"><polygon points="${x(0)},${H-30} ${terr} ${x(r.D)},${H-30}" fill="#1e3a5f"/><line x1="${x(0)}" y1="${y(r.a)}" x2="${x(r.D)}" y2="${y(r.b)}" stroke="#38bdf8" stroke-width="2"/>`
    +r.crests.filter(c=>c.margin<0).map(c=>`<circle cx="${x(c.dist)}" cy="${y(c.elev)}" r="4" fill="#ef4444"/>`).join('')
+   +(r.crests[0]?`<circle cx="${x(r.crests[0].dist)}" cy="${y(r.crests[0].elev)}" r="6" fill="none" stroke="#fbbf24" stroke-width="2"/><text x="${Math.min(W-90,Math.max(90,x(r.crests[0].dist)))}" y="18" fill="#fbbf24" font-size="20" text-anchor="middle">${r.crests[0].ang.toFixed(2)}° · km ${Math.round(r.crests[0].dist/1000)}</text>`:'')
    +`<text x="40" y="${H-8}" fill="#7b93ad" font-size="11">0 km</text><text x="${W-20}" y="${H-8}" fill="#7b93ad" font-size="11" text-anchor="end">${Math.round(r.D/1000)} km</text></svg>`;
   const az=spot.azimuth??spot.az, warn=[];
   if(Number.isFinite(+az)&&az!=null&&Math.abs(((az-r.brg+540)%360)-180)>0.5) warn.push(`Azimut du spot ${az}° / calculé ${r.brg.toFixed(1)}°`);
-  if(spot.dist_km&&Math.abs(spot.dist_km-r.D/1000)>1) warn.push(`Distance du spot ${spot.dist_km} km / calculée ${(r.D/1000).toFixed(1)} km`);
+  if(spot.dist_km&&Math.abs(spot.dist_km-r.D/1000)>1) warn.push(`Distance du spot ${Math.round(spot.dist_km)} km / calculée ${Math.round(r.D/1000)} km`);
   stat.innerHTML=`<div style="font-family:var(--mono);font-size:11px;line-height:1.7;width:100%;grid-column:1/-1"><strong>${r.status}</strong> · géométrie plate, relief seul${partial?' · axe seul, chargement du couloir…':''}<br>Azimut ${r.brg.toFixed(1)}° · ${r.count} points · ${r.missing} manquant(s) · Terrain Tiles (AWS) ~55 m<br>`
-   +r.crests.map(c=>`km ${(c.dist/1000).toFixed(1)} · ${Math.round(c.elev)} m · marge ${c.ang.toFixed(2)}° (${Math.round(c.margin)} m)${c.ang>=0&&c.ang<0.05?' (à vérifier)':''}${c.dist<5000?' · près de l’observateur':r.D-c.dist<5000?' · près de la cible':''} · ${c.off?(c.off>0?'+':'')+c.off+'°':'axe'} · ${c.lat.toFixed(4)}, ${c.lon.toFixed(4)}`).join('<br>')
+   +(r.crests.length?'Crête la plus serrée :<br>'+r.crests.slice(0,1).map(vldCrest(r)).join('')+(r.crests.length>1?`<details><summary style="cursor:pointer;color:#38bdf8;padding:6px 0">Voir le détail (${r.crests.length-1} autres)</summary>${r.crests.slice(1).map(vldCrest(r)).join('<br>')}</details>`:''):'')
    +(warn.length?'<br>⚠️ '+warn.join('<br>⚠️ '):'')+'</div>';
 }
 async function vldShowTerrain(spot,prefix){
@@ -6902,7 +6904,7 @@ function renderKMini(k, h, spot, irResult) {
       ${irHtml}
       ${iprHtml}
     </div>
-    ${dTdh!==undefined?`<div class="dr-k-sub">dT/dh = ${(dTdh*1000).toFixed(2)} °C/100m</div>`:''}
+    ${dTdh!==undefined?`<div class="dr-k-sub">dT/dh = ${(dTdh*100).toFixed(2)} °C/100m</div>`:''}
   </div>
   ${renderCn2Block(h)}`;
 }
