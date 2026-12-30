@@ -9646,6 +9646,39 @@ function solarHunt(spot, model, k){
   }
   return {tg,morning,windows,closest};
 }
+// Alignement à la hauteur de la cible (modèle globe), à 0,5° près
+const SOLAR_TOL=0.5;
+function solarOnTarget(spot, day, tg){
+  const s=solarAt(spot,day,tg.h,tg.az<180);
+  return {s, dz:solarDelta(s.az,tg.az)};
+}
+function solarNextWindow(spot, tg){
+  const d=new Date(); d.setHours(12,0,0,0); let w=null;
+  for(let i=0;i<400;i++, d.setDate(d.getDate()+1)){
+    const r={day:new Date(d), ...solarOnTarget(spot,d,tg)};
+    if(Math.abs(r.dz)<=SOLAR_TOL && r.s.time>new Date()){
+      if(!w) w={from:r.day,to:r.day,best:r,days:[]};
+      w.to=r.day; w.days.push(r); if(Math.abs(r.dz)<Math.abs(w.best.dz)) w.best=r;
+    } else if(w) break;
+  }
+  return w;
+}
+// Rappels dans l'agenda du téléphone : sonnent même appli fermée
+function solarIcs(model){
+  const spot=solarSpot(), k=+document.getElementById('solar-k').value||0.13;
+  const w=solarNextWindow(spot,solarTarget(spot,model,k)); if(!w) return;
+  const label=model==='flat'?'plat':'globe';
+  const f=d=>d.toISOString().replace(/[-:]/g,'').replace(/\.\d+/,'');
+  const txt=t=>String(t).replace(/[\\;,]/g,'\\$&');
+  const ev=w.days.map(r=>['BEGIN:VEVENT','UID:'+f(r.s.time)+'-'+label+'-'+spot.id+'@vld-hub','DTSTAMP:'+f(new Date()),
+    'DTSTART:'+f(new Date(r.s.time-20*60000)),'DTEND:'+f(new Date(+r.s.time+10*60000)),
+    'SUMMARY:'+txt('☀️ Soleil sur '+spot.target.replace('→','').trim()+' ('+solarHM(spot,r.s.time)+')'),
+    'DESCRIPTION:'+txt(spot.name+' - géométrie '+label+' - écart '+r.dz.toFixed(2)+'°'),
+    'BEGIN:VALARM','TRIGGER:-PT2H','ACTION:DISPLAY','DESCRIPTION:Solar VLD','END:VALARM','END:VEVENT'].join('\r\n'));
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//VLD Hub//Solar//FR',...ev,'END:VCALENDAR'].join('\r\n')],{type:'text/calendar'}));
+  a.download='solar-vld-'+label+'.ics'; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+}
 let solarMap=null, solarLayer=null;
 function solarSpot(){ return SPOTS[+document.getElementById('solar-spot').value]||SPOTS[0]; }
 function initSolar(){
@@ -9673,10 +9706,18 @@ function solarView(mode){
     const mi=document.getElementById('solar-month'); if(!mi) { out.innerHTML=head+`<input type="month" id="solar-month" value="${new Date().toISOString().slice(0,7)}" onchange="solarView('cal')"><div id="solar-cal" style="overflow-x:auto"></div>`; }
     const [y,m]=document.getElementById('solar-month').value.split('-').map(Number), rows=[];
     for(let j=1;j<=new Date(y,m,0).getDate();j++){
-      const d=new Date(y,m-1,j,12), a=solarAt(s,d,-0.27,true), b=solarAt(s,d,-0.27,false), dz=solarDelta(flat.az<180?a.az:b.az,flat.az);
-      rows.push(`<tr><td>${j}</td><td>${solarHM(s,a.time)}</td><td>${a.az.toFixed(1)}°</td><td>${solarHM(s,b.time)}</td><td>${b.az.toFixed(1)}°</td><td>${solarGrade(dz)[0]} ${dz.toFixed(1)}°</td></tr>`);
+      const d=new Date(y,m-1,j,12), a=solarAt(s,d,-0.27,true), b=solarAt(s,d,-0.27,false);
+      const cells=[flat,globe].map(tg=>{ const t=solarOnTarget(s,d,tg), hit=Math.abs(t.dz)<=SOLAR_TOL;
+        return `<td${hit?' style="background:rgba(251,191,36,.18)"':''}>${hit?'🔔':solarGrade(t.dz)[0]} ${t.dz.toFixed(1)}°<br><small>${solarHM(s,t.s.time)}</small></td>`; }).join('');
+      rows.push(`<tr><td>${j}</td><td>${solarHM(s,a.time)}</td><td>${a.az.toFixed(1)}°</td><td>${solarHM(s,b.time)}</td><td>${b.az.toFixed(1)}°</td>${cells}</tr>`);
     }
-    document.getElementById('solar-cal').innerHTML='<table style="width:100%;text-align:center;font-size:12px"><tr><th>Jour</th><th>Lever</th><th>Az.</th><th>Coucher</th><th>Az.</th><th>Écart</th></tr>'+rows.join('')+'</table>';
+    document.getElementById('solar-cal').innerHTML='<table style="width:100%;text-align:center;font-size:12px"><tr><th>Jour</th><th>Lever</th><th>Az.</th><th>Coucher</th><th>Az.</th><th>Plat</th><th>Globe</th></tr>'+rows.join('')+'</table>';
+    document.getElementById('solar-cal').insertAdjacentHTML('afterbegin',[['flat','Géométrie plate',flat],['globe','Modèle globe avec K',globe]].map(([m,title,tg])=>{
+      const w=solarNextWindow(s,tg);
+      return `<div style="border:1px solid #fbbf24;border-radius:10px;padding:10px;margin:8px 0"><b>${title}</b><br>`+(w
+        ?`🔔 ${solarDM(w.from)} → ${solarDM(w.to)}<br>Meilleur jour : <b>${solarDM(w.best.day)}</b> à ${solarHM(s,w.best.s.time)} (écart ${w.best.dz.toFixed(2)}°)<br><button onclick="solarIcs('${m}')" style="margin-top:8px;padding:10px;width:100%">Ajouter les rappels à mon agenda</button></div>`
+        :'Aucun alignement à 0,5° près sur les 400 prochains jours.</div>');
+    }).join(''));
   } else {
     const n=+document.getElementById('solar-day').value, d=new Date(new Date().getFullYear(),0,n,12);
     const morning=flat.az<180, p=solarAt(s,d,flat.h,morning);
