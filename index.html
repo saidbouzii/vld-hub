@@ -2157,6 +2157,7 @@ tr.country-group-row td{border-bottom:1px solid rgba(255,255,255,.08);background
   <button class="tab-btn" onclick="switchTab('previsions');toggleHamburger(true)">📡 PRÉVISIONS SPOT</button>
   <button class="tab-btn" onclick="switchTab('creator');toggleHamburger(true)">🛠️ CRÉATEUR DE SPOT</button>
   <button class="tab-btn" onclick="switchTab('solar');toggleHamburger(true)">☀️ SOLAR VLD</button>
+<button class="tab-btn" onclick="switchTab('nuages');toggleHamburger(true)">☁️ MER DE NUAGES</button>
 <button class="tab-btn" onclick="switchTab('alertes');toggleHamburger(true)">📨 ALERTES</button>
   <button class="tab-btn" onclick="switchTab('communaute');toggleHamburger(true)">👥 COMMUNAUTÉ</button>
 </div>
@@ -2167,6 +2168,7 @@ tr.country-group-row td{border-bottom:1px solid rgba(255,255,255,.08);background
   <button class="tab-btn" onclick="switchTab('previsions')" id="tab-btn-previsions">📡 PRÉVISIONS SPOT</button>
   <button class="tab-btn" onclick="switchTab('creator')" id="tab-btn-creator">🛠️ CRÉATEUR DE SPOT</button>
   <button class="tab-btn" onclick="switchTab('solar')" id="tab-btn-solar">☀️ SOLAR VLD</button>
+<button class="tab-btn" onclick="switchTab('nuages')" id="tab-btn-nuages">☁️ MER DE NUAGES</button>
 <button class="tab-btn" onclick="switchTab('alertes')" id="tab-btn-alertes">📨 ALERTES</button>
   <button class="tab-btn" onclick="switchTab('communaute')" id="tab-btn-communaute">👥 COMMUNAUTÉ</button>
 </div>
@@ -2710,6 +2712,15 @@ tr.country-group-row td{border-bottom:1px solid rgba(255,255,255,.08);background
 <div id="solar-mapbox" style="display:none"><div id="solar-map" style="height:320px;margin-top:10px;border-radius:12px"></div>
 <input id="solar-day" type="range" min="1" max="365" value="363" oninput="solarView('map')" style="width:100%"></div>
 <div id="solar-out"></div></div></div>
+<div class="tab-content" id="tab-nuages"><div style="max-width:760px;margin:0 auto;padding:1rem;color:#e2e8f0">
+<h2>☁️ Mer de nuages</h2>
+<input id="mdn-name" placeholder="Nom du sommet ou de la zone" style="width:100%;padding:10px;margin-bottom:8px;box-sizing:border-box">
+<input id="mdn-coord" placeholder="Latitude, longitude (ex. 45.3907, 4.5786)" style="width:100%;padding:10px;margin-bottom:8px;box-sizing:border-box">
+<input id="mdn-alt" type="number" placeholder="Altitude en m (facultatif)" style="width:100%;padding:10px;margin-bottom:8px;box-sizing:border-box">
+<div style="display:flex;gap:8px;margin-bottom:14px"><button onclick="mdnLocate()" style="padding:10px">📍 Ma position</button><button onclick="mdnAdd()" style="flex:1;padding:10px">➕ Ajouter le spot</button></div>
+<label style="display:block;margin-bottom:12px">Moment de la sortie <select id="mdn-when" onchange="mdnRefresh()" style="padding:10px"><option value="rise">🌅 Lever du Soleil</option><option value="set">🌇 Coucher du Soleil</option><option value="5">🕒 05 h</option><option value="6">🕒 06 h</option><option value="7">🕒 07 h</option><option value="8">🕒 08 h</option><option value="9">🕒 09 h</option><option value="10">🕒 10 h</option><option value="11">🕒 11 h</option><option value="12">🕒 12 h</option><option value="13">🕒 13 h</option><option value="14">🕒 14 h</option><option value="15">🕒 15 h</option><option value="16">🕒 16 h</option><option value="17">🕒 17 h</option><option value="18">🕒 18 h</option><option value="19">🕒 19 h</option><option value="20">🕒 20 h</option><option value="21">🕒 21 h</option><option value="22">🕒 22 h</option></select></label>
+<div id="mdn-list"></div>
+<p><small>Indice expérimental estimé à l’heure choisie, pas une probabilité mesurée. En montagne, le brouillard peut surprendre : prépare ton retour.</small></p></div></div>
 <div class="tab-content" id="tab-carte">
   <div id="vld-map"></div>
   <div class="map-legend" id="map-legend"></div>
@@ -9680,6 +9691,95 @@ function solarView(mode){
     solarMap.fitBounds([o,[s.tgt.lat,s.tgt.lon]],{padding:[30,30]});
   }
 }
+// ═══ MER DE NUAGES : spots de randonnée, indépendants des spots VLD ═══
+const MDN_KEY='vld_mdn_spots', MDN_L=[1000,975,950,925,900,850,800,700];
+function mdnLoad(){ try{ return JSON.parse(localStorage.getItem(MDN_KEY))||[]; }catch(e){ return []; } }
+function mdnStore(a){ try{ localStorage.setItem(MDN_KEY,JSON.stringify(a)); }catch(e){ alert('Enregistrement impossible sur cet appareil.'); } }
+const mdnVal=id=>document.getElementById(id).value.trim();
+function mdnLocate(){ navigator.geolocation?.getCurrentPosition(p=>{ document.getElementById('mdn-coord').value=p.coords.latitude.toFixed(5)+', '+p.coords.longitude.toFixed(5); },()=>alert('Position indisponible.')); }
+// Altitude du spot et fond de vallée (10e centile dans un rayon de 10 km)
+async function mdnRelief(lat,lon){
+  const o={lat,lon}, pts=[{lat,lon}];
+  for(let b=0;b<360;b+=15) for(const d of [2000,4000,6000,8000,10000]) pts.push(vldPoint(o,b,d,0));
+  const el=(await vldElevations(pts)).map(p=>p.elev);
+  const around=el.slice(1).filter(e=>e!=null).sort((a,b)=>a-b);
+  return {alt:el[0], floor:around[Math.floor(around.length*0.1)]??0};
+}
+async function mdnAdd(){
+  const name=mdnVal('mdn-name'), c=mdnVal('mdn-coord').split(/[,; ]+/).map(Number);
+  if(!name||c.length!==2||!c.every(Number.isFinite)||Math.abs(c[0])>85||Math.abs(c[1])>180) return alert('Indique un nom et des coordonnées « latitude, longitude ».');
+  let r={alt:null,floor:0};
+  try{ r=await mdnRelief(c[0],c[1]); }catch(e){ console.warn(e); }
+  const typed=mdnVal('mdn-alt'), alt=typed?Number(typed):r.alt;
+  if(!Number.isFinite(alt)||alt===null) return alert('Altitude introuvable : saisis-la.');
+  mdnStore([...mdnLoad(),{name,lat:c[0],lon:c[1],alt:Math.round(alt),floor:Math.round(r.floor)}]);
+  ['mdn-name','mdn-coord','mdn-alt'].forEach(i=>document.getElementById(i).value='');
+  initMdn();
+}
+function mdnDelete(i){ if(!confirm('Supprimer ce spot ?')) return; const a=mdnLoad(); a.splice(i,1); mdnStore(a); initMdn(); }
+function initMdn(){
+  document.getElementById('mdn-list').innerHTML=mdnLoad().map((s,i)=>`<div style="border:1px solid #1e3a5f;border-radius:12px;padding:12px;margin-bottom:10px"><b>${escHtml(s.name)}</b> · ${s.alt} m · vallées ~${s.floor} m
+   <div style="display:flex;gap:8px;margin-top:8px"><button onclick="mdnForecast(${i})" style="flex:1;padding:10px">☁️ Voir les 7 jours</button><button onclick="mdnDelete(${i})" style="padding:10px">🗑</button></div><div id="mdn-res-${i}"></div></div>`).join('')||'<p>Aucun spot de randonnée. Ajoute ton premier sommet.</p>';
+}
+function mdnAnalyse(h,i,s){
+  const lv=MDN_L.map(P=>({z:h[`geopotential_height_${P}hPa`][i],c:h[`cloud_cover_${P}hPa`][i],rh:h[`relative_humidity_${P}hPa`][i],t:h[`temperature_${P}hPa`][i]})).filter(l=>l.z!=null&&l.c!=null&&l.t!=null).sort((a,b)=>a.z-b.z);
+  if(lv.length<5) return null;
+  const wet=l=>l.c>=60||l.rh>=97, useful=lv.filter(l=>l.z>=s.floor-100);
+  const below=useful.filter(l=>l.z<s.alt&&wet(l)), above=useful.filter(l=>l.z>=s.alt);
+  let top=null;
+  if(below.length){ const hi=below[below.length-1], next=lv[lv.indexOf(hi)+1]; top=Math.round(((hi.z+(next?next.z:hi.z+250))/2)/50)*50; }
+  const inFog=above.length>0&&wet(above[0])&&above[0].z-s.alt<200;
+  const clear=above.slice(0,4).every(l=>l.c<30);
+  const inv=useful.some((l,j)=>j&&l.z<=s.alt+500&&l.t>useful[j-1].t);
+  const wind=h.wind_speed_10m[i];
+  let score=0;
+  if(below.length&&!inFog){
+    score=Math.round(Math.max(...below.map(l=>l.c))*0.5)+(s.alt-top>=100?20:s.alt>=top?10:0)+(clear?15:0)+(inv?10:0)+(wind!=null&&wind<15?5:0);
+    if(s.alt<top) score=Math.min(score,25);
+  }
+  return {top,inFog,clear,inv,score,low:below.length>0};
+}
+function mdnChart(h,date,s,sel){
+  const hours=h.time.map((t,i)=>[t,i]).filter(([t])=>t.startsWith(date)); if(!hours.length) return '';
+  const zmax=Math.max(3200,s.alt+800), W=360, H=220, x=n=>34+n*(W-40)/24, y=z=>H-20-Math.min(z,zmax)/zmax*(H-30);
+  let cells='', above=[];
+  hours.forEach(([t,i])=>{
+    const n=+t.slice(11,13);
+    const lv=MDN_L.map(P=>({z:h[`geopotential_height_${P}hPa`][i],c:h[`cloud_cover_${P}hPa`][i]})).filter(l=>l.z!=null&&l.c!=null).sort((a,b)=>a.z-b.z);
+    lv.forEach((l,j)=>{ const lo=j?(lv[j-1].z+l.z)/2:l.z-100, hi=j<lv.length-1?(l.z+lv[j+1].z)/2:l.z+400;
+      if(l.c>5&&lo<zmax&&hi>0) cells+=`<rect x="${x(n)}" y="${y(hi)}" width="${(W-40)/24+0.4}" height="${Math.max(0,y(Math.max(lo,0))-y(hi))}" fill="#cbd5e1" opacity="${l.c/100}"/>`; });
+    const a=mdnAnalyse(h,i,s); if(a&&a.low&&!a.inFog&&s.alt>=a.top) above.push(n);
+  });
+  const ranges=above.reduce((r,n)=>{ const last=r[r.length-1]; if(last&&n===last[1]+1) last[1]=n; else r.push([n,n]); return r; },[]);
+  const grid=[0,1000,2000,3000].map(z=>`<text x="2" y="${y(z)+3}" font-size="9" fill="#7b93ad">${z}</text>`).join('')+[0,6,12,18].map(n=>`<text x="${x(n)}" y="${H-6}" font-size="9" fill="#7b93ad">${n} h</text>`).join('');
+  return `<div style="margin-top:6px">${ranges.length?'🌊 Au-dessus des nuages : '+ranges.map(([a,b])=>a===b?a+' h':a+' h – '+b+' h').join(', '):'Aucune heure au-dessus d’une couche'}</div>
+  <details><summary style="cursor:pointer;color:#38bdf8;padding:6px 0">Voir le graphique des nuages</summary><svg viewBox="0 0 ${W} ${H}" width="100%" style="background:#0b2a4a;border-radius:8px">${cells}
+  <line x1="34" y1="${y(s.alt)}" x2="${W-6}" y2="${y(s.alt)}" stroke="#fbbf24" stroke-width="2"/><text x="${W-8}" y="${y(s.alt)-4}" font-size="10" fill="#fbbf24" text-anchor="end">ton spot ${s.alt} m</text>
+  <line x1="${x(sel+0.5)}" y1="8" x2="${x(sel+0.5)}" y2="${H-20}" stroke="#38bdf8" stroke-dasharray="3 3"/>${grid}</svg><small>Gris : nuages (plus opaque = plus dense). Trait bleu : heure choisie.</small></details>`;
+}
+function mdnRefresh(){ mdnLoad().forEach((_,i)=>{ if(document.getElementById('mdn-res-'+i)?.dataset.open) mdnForecast(i); }); }
+async function mdnForecast(i){
+  const s=mdnLoad()[i], out=document.getElementById('mdn-res-'+i); out.textContent='Chargement…';
+  const vars=MDN_L.flatMap(P=>['geopotential_height','cloud_cover','relative_humidity','temperature'].map(v=>`${v}_${P}hPa`)).concat('wind_speed_10m','cloud_cover_mid','cloud_cover_high');
+  try{
+    const r=await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${s.lat}&longitude=${s.lon}&hourly=${vars.join(',')}&daily=sunrise,sunset&timezone=auto&forecast_days=7`,{signal:AbortSignal.timeout(20000)});
+    if(!r.ok) throw new Error('HTTP '+r.status);
+    const d=await r.json();
+    const when=document.getElementById('mdn-when').value;
+    out.dataset.open='1';
+    out.innerHTML=d.daily.sunrise.map((rise,n)=>{
+      const sr=when==='rise'?rise:when==='set'?d.daily.sunset[n]:rise.slice(0,11)+String(when).padStart(2,'0')+':00';
+      // heure pleine la plus proche
+      const h0=Math.min(23,+sr.slice(11,13)+(+sr.slice(14,16)>=30?1:0));
+      const idx=d.hourly.time.indexOf(sr.slice(0,11)+String(h0).padStart(2,'0')+':00'), a=idx<0?null:mdnAnalyse(d.hourly,idx,s);
+      const day=new Date(sr.slice(0,10)+'T12:00').toLocaleDateString('fr-FR',{weekday:'short',day:'numeric',month:'short'});
+      if(!a) return `<p>${day} · données insuffisantes</p>`;
+      const txt=a.inFog?'🌫 Sommet probablement dans le brouillard':!a.low?'Pas de couche basse sous toi':s.alt<a.top?'☁️ Nuages probablement au-dessus du spot':a.score>=70?'🌊 Conditions favorables':a.score>=45?'🌤 Possible':'Peu favorable';
+      const high=Math.max(d.hourly.cloud_cover_mid[idx]??0,d.hourly.cloud_cover_high[idx]??0);
+      return `<div style="border-top:1px solid #1e3a5f;padding:8px 0"><b>${day}</b> · ${when==='rise'?'🌅':when==='set'?'🌇':'🕒'} ${sr.slice(11,16)} <span style="float:right;font-size:18px">${a.score}/100</span><br>${txt}${a.top?` · haut des nuages ~${a.top} m (±150 m)`:''}<br><small>${a.inv?'Inversion détectée':'Pas d’inversion'} · ciel ${a.clear?'dégagé':'chargé'} au-dessus · nuages moyens/hauts ${high} %</small>${mdnChart(d.hourly,sr.slice(0,10),s,h0)}</div>`;
+    }).join('');
+  }catch(e){ out.textContent='❌ Prévision indisponible : '+e.message; }
+}
 function switchTab(tabId) {
   document.querySelectorAll('.tab-content').forEach(el => el.classList.remove('active'));
   document.querySelectorAll('.tab-btn').forEach(el => el.classList.remove('active'));
@@ -9690,6 +9790,7 @@ function switchTab(tabId) {
   if (tabId === 'previsions') initRadarOnce();
   if (tabId === 'communaute') initCommunauteTab();
   if (tabId === 'solar') initSolar();
+  if (tabId === 'nuages') initMdn();
 
   // Sur Accueil : masquer tab-nav, montrer hamburger
   // Sur les autres : montrer tab-nav, cacher hamburger
