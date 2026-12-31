@@ -2522,7 +2522,7 @@ tr.country-group-row td{border-bottom:1px solid rgba(255,255,255,.08);background
   <div style="margin:.6rem 0;padding:.7rem;border:1px solid rgba(0,212,255,.3);border-radius:10px">
   <select id="sat-spot" style="width:100%;padding:.5rem;border-radius:6px;background:var(--bg-input);color:var(--text);border:1px solid var(--border2)"></select>
   <button class="load-btn" id="sat-btn" onclick="satCheck()" style="width:100%;margin-top:.5rem">🛰️ VÉRIFIER AU SATELLITE</button>
-  <div id="sat-out" style="font-size:13px;margin-top:.5rem">Nuages observés maintenant sur la ligne. À faire dans les 3 h avant la sortie.</div>
+  <div id="sat-out" style="font-size:13px;margin-top:.5rem"><b>Ciel quasi en direct : image de 90 minutes maximum.</b> Ce n’est pas une prévision. À faire dans les 3 h avant la sortie.</div>
   <details style="margin:.5rem 0;font-size:12px">
     <summary style="cursor:pointer;color:var(--cyan);padding:.4rem 0">ⓘ Plus d’informations</summary>
     <table style="width:100%;border-collapse:collapse;text-align:left">
@@ -9667,7 +9667,7 @@ async function satCheck(){
     const rouge=pct(avant)>0.3||pct(apres)>0.3||ok.some(p=>p.v===2&&Math.abs(p.km-D)<=30);
     const verdict=rouge?'🔴 Reporte, même avec un bon score':ok.some(p=>p.v===2)?'🟠 À tenter, après un coup d’œil à l’image':'🟢 Pars si le score est bon (70+)';
     out.innerHTML=`<div style="font-weight:700;margin-bottom:.3rem">${verdict}</div>`+part(ok.filter(p=>p.km<=D),'Jusqu’à la cible')+part(ok.filter(p=>p.km>D),'Au-delà de la cible')
-      +`<small>Image d’il y a ${age} min. Ne mesure pas la brume.</small>`;
+      +`<small>Ciel observé il y a ${age} min (90 min maximum), pas une prévision. Ne mesure pas la brume.</small>`;
   }catch(e){ out.textContent='Satellite indisponible ('+e.message+')'; }
   btn.disabled=false;
 }
